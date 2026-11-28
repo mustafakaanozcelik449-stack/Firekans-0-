@@ -1,0 +1,233 @@
+package com.example.model
+
+enum class GameMode {
+  OFFLINE,
+  QUICK_MATCH,
+  CREATE_ROOM,
+  JOIN_ROOM,
+}
+
+enum class RoomRole {
+  SOLO,
+  HOST,
+  CLIENT,
+}
+
+enum class GamePhase {
+  WAITING_LOBBY,
+  PLAYING,
+  GAME_OVER,
+}
+
+data class PlayerSummary(
+  val id: String,
+  val name: String,
+  val isHost: Boolean,
+  val alive: Boolean = true,
+  val sanity: Int = 100,
+  val isSpeaking: Boolean = false,
+)
+
+data class GameTelemetry(
+  val sanity: Int = 100,
+  val battery: Int = 100,
+  val flashlightOn: Boolean = true,
+  val crouching: Boolean = false,
+  val fusesCarried: Int = 0,
+  val fusesInstalled: Int = 0,
+  val totalFuses: Int = 3,
+  val discoveredDigits: List<String> = listOf("?", "?", "?", "?"),
+  val monsterDistance: Float = 99f,
+  val monsterState: String = "PATROL",
+  val micLevel: Float = 0f,
+  val isMimicking: Boolean = false,
+  val mimicSpeakerName: String = "",
+  val interactPrompt: String = "",
+  val statusBanner: String = "",
+  val elapsedSeconds: Int = 0,
+  val inSafeZone: Boolean = true,
+  val currentRoomName: String = "Güvenlik Girişi",
+  val keypadOpen: Boolean = false,
+  val alive: Boolean = true,
+)
+
+data class GameResultData(
+  val escaped: Boolean,
+  val reason: String,
+  val elapsedSeconds: Int,
+  val fusesInstalled: Int,
+  val survivorsCount: Int,
+  val totalPlayers: Int,
+  val mode: GameMode,
+)
+
+sealed interface ScreenState {
+  data object Lobby : ScreenState
+
+  data class SessionActive(
+    val mode: GameMode,
+    val role: RoomRole,
+    val roomCode: String,
+    val phase: GamePhase,
+    val connectionMessage: String,
+    val isConnected: Boolean,
+    val players: List<PlayerSummary>,
+    val telemetry: GameTelemetry,
+  ) : ScreenState
+
+  data class Result(val result: GameResultData) : ScreenState
+}
+
+data class SavedRunSummary(
+  val roomName: String,
+  val fusesInstalled: Int,
+  val elapsedSeconds: Int,
+  val healthPct: Int,
+  val savedAtMs: Long,
+)
+
+enum class GraphicsQualityPreset(
+  val label: String,
+  val subtitle: String,
+) {
+  LOW("DÜŞÜK", "Akıcı Performans • 720p Ölçek • Hafif Gölge"),
+  MEDIUM("ORTA", "Dengeli • Doğal Çözünürlük • Standart Efektler"),
+  HIGH("YÜKSEK", "FHD+ Keskinlik • 2K Gölge • HDR Bloom"),
+  ULTRA("ULTRA", "Üst Düzey PBR • 2048px Gölge • Tam Yansıma"),
+  EXTREME_4K("4K SİNEMATİK", "Abartılı Kalite • 4K Süper Örnekleme • 4096px Gölge"),
+  CUSTOM("ÖZEL", "Kullanıcı Tarafından Özelleştirilmiş Profil");
+
+  companion object {
+    fun fromName(raw: String?): GraphicsQualityPreset =
+      entries.firstOrNull { it.name == raw } ?: ULTRA
+  }
+}
+
+data class GraphicsSettings(
+  val preset: GraphicsQualityPreset = GraphicsQualityPreset.ULTRA,
+  val resolutionScale: Float = 1.35f,
+  val shadowResolution: Int = 2048,
+  val anisotropy: Int = 16,
+  val bloomEnabled: Boolean = true,
+  val volumetricBeamEnabled: Boolean = true,
+  val reflectionsEnabled: Boolean = true,
+  val sharpenAndChromaticEnabled: Boolean = true,
+  val filmGrainEnabled: Boolean = true,
+  val exposure: Float = 1.32f,
+  val maxFps: Int = 60,
+  val showFpsCounter: Boolean = true,
+) {
+  companion object {
+    fun forPreset(preset: GraphicsQualityPreset, showFps: Boolean = true): GraphicsSettings =
+      when (preset) {
+        GraphicsQualityPreset.LOW ->
+          GraphicsSettings(
+            preset = preset,
+            resolutionScale = 0.75f,
+            shadowResolution = 512,
+            anisotropy = 2,
+            bloomEnabled = false,
+            volumetricBeamEnabled = false,
+            reflectionsEnabled = false,
+            sharpenAndChromaticEnabled = false,
+            filmGrainEnabled = false,
+            exposure = 1.25f,
+            maxFps = 60,
+            showFpsCounter = showFps,
+          )
+        GraphicsQualityPreset.MEDIUM ->
+          GraphicsSettings(
+            preset = preset,
+            resolutionScale = 1.0f,
+            shadowResolution = 1024,
+            anisotropy = 4,
+            bloomEnabled = true,
+            volumetricBeamEnabled = true,
+            reflectionsEnabled = true,
+            sharpenAndChromaticEnabled = false,
+            filmGrainEnabled = true,
+            exposure = 1.28f,
+            maxFps = 60,
+            showFpsCounter = showFps,
+          )
+        GraphicsQualityPreset.HIGH ->
+          GraphicsSettings(
+            preset = preset,
+            resolutionScale = 1.25f,
+            shadowResolution = 2048,
+            anisotropy = 8,
+            bloomEnabled = true,
+            volumetricBeamEnabled = true,
+            reflectionsEnabled = true,
+            sharpenAndChromaticEnabled = true,
+            filmGrainEnabled = true,
+            exposure = 1.30f,
+            maxFps = 60,
+            showFpsCounter = showFps,
+          )
+        GraphicsQualityPreset.ULTRA ->
+          GraphicsSettings(
+            preset = preset,
+            resolutionScale = 1.50f,
+            shadowResolution = 2048,
+            anisotropy = 16,
+            bloomEnabled = true,
+            volumetricBeamEnabled = true,
+            reflectionsEnabled = true,
+            sharpenAndChromaticEnabled = true,
+            filmGrainEnabled = true,
+            exposure = 1.34f,
+            maxFps = 60,
+            showFpsCounter = showFps,
+          )
+        GraphicsQualityPreset.EXTREME_4K ->
+          GraphicsSettings(
+            preset = preset,
+            resolutionScale = 2.50f,
+            shadowResolution = 4096,
+            anisotropy = 16,
+            bloomEnabled = true,
+            volumetricBeamEnabled = true,
+            reflectionsEnabled = true,
+            sharpenAndChromaticEnabled = true,
+            filmGrainEnabled = true,
+            exposure = 1.38f,
+            maxFps = 120,
+            showFpsCounter = showFps,
+          )
+        GraphicsQualityPreset.CUSTOM ->
+          GraphicsSettings(preset = GraphicsQualityPreset.CUSTOM, showFpsCounter = showFps)
+      }
+  }
+}
+
+enum class OrientationFixMode(
+  val label: String,
+  val subtitle: String,
+) {
+  AUTO("AKILLI OTOMATİK", "Önce normal yatayı dener; telefon dönmezse oyunu otomatik sanal yatay başlatır"),
+  SYSTEM_LANDSCAPE("SİSTEM YATAYI", "Yalnızca telefonun kendi döndürme sensörünü kullanır"),
+  VIRTUAL_LANDSCAPE_90("ZORUNLU SANAL YATAY (90°)", "Telefon dikey modda kalsa bile ekranı doğrudan 90° yatay oynatır");
+
+  companion object {
+    fun fromName(raw: String?): OrientationFixMode =
+      entries.firstOrNull { it.name == raw } ?: AUTO
+  }
+}
+
+data class UserSettings(
+  val authLoaded: Boolean = false,
+  val activeUsername: String? = null,
+  val isGuest: Boolean = false,
+  val playerName: String = "Operatör-1",
+  val lookSensitivity: Float = 1.0f,
+  val micEnabled: Boolean = true,
+  val bestEscapeSeconds: Int = 0,
+  val escapeCount: Int = 0,
+  val savedRunJson: String? = null,
+  val savedRun: SavedRunSummary? = null,
+  val graphics: GraphicsSettings = GraphicsSettings(),
+  val orientationMode: OrientationFixMode = OrientationFixMode.AUTO,
+  val achievementStats: Map<String, Long> = emptyMap(),
+  val unlockedAchievements: Map<String, Long> = emptyMap(),
+)

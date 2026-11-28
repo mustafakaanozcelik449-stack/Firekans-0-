@@ -1,0 +1,85 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -s debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_ROOT" ]; then
+            SDK_MANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$SDK_MANAGER" ] && [ -x "$SDK_MANAGER" ]; then
+              yes | "$SDK_MANAGER" --licenses > /dev/null || true
+            fi
+          fi
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
+
+      - name: Rename APK for direct download
+        run: cp app/build/outputs/apk/debug/app-debug.apk Frekans0-Yanki.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Frekans0-Yanki-APK
+          path: Frekans0-Yanki.apk
+          if-no-files-found: error
+
+      - name: Publish Direct APK Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          TITLE="Frekans-0: Yankı (Son Sürüm #${{ github.run_number }})"
+          NOTES="Doğrudan telefonuna indirip kurabileceğin son APK dosyası (Derleme #${{ github.run_number }}). İndirdikten sonra Frekans0-Yanki.apk dosyasına dokunarak kurabilirsin."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Frekans0-Yanki.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" Frekans0-Yanki.apk \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi

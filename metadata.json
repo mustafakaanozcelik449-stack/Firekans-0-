@@ -1,0 +1,6 @@
+{
+  "name": "Frekans-0: Yankı",
+  "description": "Sunucusuz P2P yakınlık sesli sohbetli, akıl sağlığı sistemli ve ses taklitçisi yaratıklı 3D mobil co-op korku oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

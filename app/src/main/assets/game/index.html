@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Frekans-0: Yankı</title>
+  <link rel="stylesheet" href="https://frekans0.local/styles.css" />
+</head>
+<body>
+  <div id="landscape-stage">
+    <div id="webgl-root"></div>
+
+    <!-- Atmospheric Vignette, Locker Slats, Scanlines & Damage/Chase Glitch -->
+    <div id="locker-overlay" class="hidden"></div>
+    <div id="vhs-vignette"></div>
+    <div id="vhs-scanlines"></div>
+    <div id="glitch-flash"></div>
+
+    <!-- Ergonomic Mobile FPS Horror HUD -->
+    <div id="hud-layer" class="hidden">
+      <div id="hud-top-telemetry">
+        <div class="vhs-rec">
+          <span class="rec-dot"></span>
+          <span id="hud-timer">00:00</span>
+        </div>
+        <div class="objective-strip">
+          <span id="hud-fuses">SİGORTA: 0/3</span>
+          <span class="sep">|</span>
+          <span id="hud-code">KOD: ?-?-?-?</span>
+          <span class="sep">|</span>
+          <span id="hud-cards">KART: YOK</span>
+        </div>
+        <div id="fps-badge" class="fps-badge hidden">60 FPS • 2K</div>
+      </div>
+
+      <div id="mission-banner">GÖREV: Jeneratör için 3 sigortayı bul (0/3)</div>
+      <div id="threat-alert" class="hidden">⚠ TEHDİT YAKINDA</div>
+
+      <div id="subtitle-banner" class="hidden">
+        <span id="subtitle-speaker">KOMUTA MERKEZİ</span>
+        <span id="subtitle-text"></span>
+      </div>
+
+      <div id="crosshair"></div>
+      <div id="interact-prompt" class="hidden"></div>
+
+      <!-- Top-Left Compact Vitality & Stamina Bars -->
+      <div id="vitality-panel">
+        <div class="meter-row">
+          <span class="meter-label">CAN</span>
+          <div class="meter-track"><div id="bar-health" class="meter-fill health"></div></div>
+          <span id="val-health" class="meter-val">100%</span>
+        </div>
+        <div class="meter-row">
+          <span class="meter-label">AKIL</span>
+          <div class="meter-track"><div id="bar-sanity" class="meter-fill sanity"></div></div>
+          <span id="val-sanity" class="meter-val">100%</span>
+        </div>
+        <div class="meter-row">
+          <span class="meter-label">EFOR</span>
+          <div class="meter-track"><div id="bar-stamina" class="meter-fill stamina"></div></div>
+          <span id="val-stamina" class="meter-val">100%</span>
+        </div>
+        <div class="meter-row">
+          <span class="meter-label">FENER</span>
+          <div class="meter-track"><div id="bar-battery" class="meter-fill battery"></div></div>
+          <span id="val-battery" class="meter-val">100%</span>
+        </div>
+        <div class="meter-row" id="mic-meter-row">
+          <span class="meter-label">SES</span>
+          <div class="meter-track"><div id="bar-mic" class="meter-fill mic"></div></div>
+          <span id="val-mic" class="meter-val">SESSİZ</span>
+        </div>
+      </div>
+
+      <!-- Left Touch Zone with Always-Visible Ergonomic Analog Stick -->
+      <div id="left-touch-zone">
+        <div id="joystick-base">
+          <span class="dir-arrow up">▲</span>
+          <span class="dir-arrow down">▼</span>
+          <span class="dir-arrow left">◀</span>
+          <span class="dir-arrow right">▶</span>
+          <div id="joystick-knob"></div>
+        </div>
+        <button id="btn-sprint" class="round-btn sprint-btn" type="button" aria-label="Koş">
+          <svg viewBox="0 0 24 24" class="btn-icon"><path fill="currentColor" d="M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9L7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7"/></svg>
+          <span>KOŞ</span>
+        </button>
+      </div>
+
+      <!-- Right Free-Look Camera Touch Zone -->
+      <div id="right-look-zone"></div>
+
+      <!-- Right Ergonomic FPS Action & Tactical Tool Arc -->
+      <div id="action-buttons">
+        <button id="btn-interact" class="interact-pill hidden" type="button">
+          <svg viewBox="0 0 24 24" class="btn-icon"><path fill="currentColor" d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM9 8V6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9z"/></svg>
+          <span id="btn-interact-label">AL</span>
+        </button>
+        <div class="tool-strip">
+          <button id="btn-inventory" class="tool-btn bag" type="button" aria-label="Envanter Çantası">
+            <span class="tool-title">ÇANTA</span>
+            <span id="val-bag" class="tool-count">0</span>
+          </button>
+          <button id="btn-uv" class="tool-btn" type="button" aria-label="UV Modu">
+            <span class="tool-title">UV</span>
+            <span class="tool-count">MOD</span>
+          </button>
+          <button id="btn-flare" class="tool-btn flare" type="button" aria-label="İşaret Fişeği Fırlat">
+            <span class="tool-title">FİŞEK</span>
+            <span id="val-flares" class="tool-count">2</span>
+          </button>
+          <button id="btn-taser" class="tool-btn taser" type="button" aria-label="Şok Cihazı">
+            <span class="tool-title">ŞOK</span>
+            <span id="val-taser" class="tool-count">2</span>
+          </button>
+        </div>
+        <div class="action-arc">
+          <button id="btn-crouch" class="round-btn" type="button" aria-label="Eğil">
+            <svg viewBox="0 0 24 24" class="btn-icon"><path fill="currentColor" d="M12 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm-2 4l-3 5h3v6h2v-5h2v5h2v-7.5L13.5 9H10z"/></svg>
+            <span>EĞİL</span>
+          </button>
+          <button id="btn-flashlight" class="round-btn active" type="button" aria-label="El Feneri">
+            <svg viewBox="0 0 24 24" class="btn-icon"><path fill="currentColor" d="M6 2h12v3l-2 3v14H8V8L6 5V2zm6 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>
+            <span>FENER</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tactical Inventory, Station Map & Intel Overlay -->
+    <div id="inventory-modal" class="hidden" role="dialog" aria-label="Taktiksel Envanter">
+      <div class="inv-card">
+        <div class="inv-header">
+          <div class="inv-title-group">
+            <span class="inv-badge">SAHA ÇANTASI</span>
+            <span id="inv-vitals-mini" class="inv-vitals-mini">CAN %100 • AKIL %100 • PİL %100</span>
+          </div>
+          <div class="inv-tabs">
+            <button id="inv-tab-bag" class="inv-tab active" type="button">EKİPMAN</button>
+            <button id="inv-tab-map" class="inv-tab" type="button">HARİTA</button>
+            <button id="inv-tab-intel" class="inv-tab" type="button">DOSYA</button>
+          </div>
+          <button id="inv-close-btn" class="inv-close" type="button" aria-label="Çantayı Kapat">✕</button>
+        </div>
+
+        <div id="inv-panel-bag" class="inv-body">
+          <div id="inv-slots-grid" class="inv-grid"></div>
+          <div class="inv-key-strip">
+            <div class="inv-key-pill" id="inv-fuse-pill">SİGORTA: 0 ÇANTADA • 0/3 TAKILI</div>
+            <div class="inv-key-pill" id="inv-card1-pill">SVY-1 MAVİ KART: YOK</div>
+            <div class="inv-key-pill" id="inv-card2-pill">SVY-2 KIRMIZI KART: YOK</div>
+          </div>
+        </div>
+
+        <div id="inv-panel-map" class="inv-body hidden">
+          <div class="inv-map-wrap">
+            <canvas id="inv-map-canvas" width="420" height="250"></canvas>
+            <div class="inv-map-legend">
+              <span><i class="dot player"></i> Sen</span>
+              <span><i class="dot door-open"></i> Açık Kapı</span>
+              <span><i class="dot door-lv1"></i> Mavi Kilit</span>
+              <span><i class="dot door-lv2"></i> Kırmızı Kilit</span>
+              <span><i class="dot npc"></i> Müttefik</span>
+              <span><i class="dot objective"></i> Pano / Sunucu / Çıkış</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="inv-panel-intel" class="inv-body hidden">
+          <div class="inv-intel-split">
+            <div class="inv-intel-col">
+              <div class="inv-sec-title">TAHLİYE ŞİFRESİ & KARA KUTU KAYITLARI</div>
+              <div id="inv-code-summary" class="inv-code-box">ŞİFRE: ? - ? - ? - ?</div>
+              <div id="inv-lore-list" class="inv-list"></div>
+            </div>
+            <div class="inv-intel-col">
+              <div class="inv-sec-title">TEHDİT DOSYASI (4 YARATIK)</div>
+              <div id="inv-bestiary-list" class="inv-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="https://frekans0.local/js/main.js"></script>
+</body>
+</html>
