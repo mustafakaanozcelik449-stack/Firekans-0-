@@ -54,6 +54,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VolumeUp
+import com.example.model.AudioQualityMode
+import com.example.model.GameDifficulty
 import com.example.model.GraphicsQualityPreset
 import com.example.model.GraphicsSettings
 import com.example.model.OrientationFixMode
@@ -72,11 +76,17 @@ fun BunkerSettingsDialog(
   onSensitivityChange: (Float) -> Unit,
   onMicDefaultChange: (Boolean) -> Unit,
   onOrientationModeChange: (OrientationFixMode) -> Unit,
+  onPerformanceModeChange: (Boolean) -> Unit,
+  onAudioModeChange: (AudioQualityMode) -> Unit,
+  onMasterVolumeChange: (Float) -> Unit,
+  onVibrationChange: (Boolean) -> Unit,
+  onVibrationIntensityChange: (Float) -> Unit,
+  onDifficultyChange: (GameDifficulty) -> Unit,
   onSelectGraphicsPreset: (GraphicsQualityPreset) -> Unit,
   onUpdateGraphics: (GraphicsSettings) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var selectedTab by remember { mutableIntStateOf(0) } // 0 = Görüntü & 4K, 1 = Kontrol & Ses
+  var selectedTab by remember { mutableIntStateOf(0) } // 0 = Görüntü & Performans, 1 = Kontrol & Ses
   val gfx = settings.graphics
 
   BackHandler(onBack = onDismiss)
@@ -168,6 +178,8 @@ fun BunkerSettingsDialog(
         if (selectedTab == 0) {
           GraphicsSettingsBody(
             gfx = gfx,
+            performanceMode = settings.performanceMode || gfx.preset == GraphicsQualityPreset.PERFORMANCE,
+            onPerformanceModeChange = onPerformanceModeChange,
             onSelectPreset = onSelectGraphicsPreset,
             onUpdate = onUpdateGraphics,
             modifier = Modifier.weight(1f, fill = false),
@@ -178,6 +190,11 @@ fun BunkerSettingsDialog(
             onSensitivityChange = onSensitivityChange,
             onMicDefaultChange = onMicDefaultChange,
             onOrientationModeChange = onOrientationModeChange,
+            onAudioModeChange = onAudioModeChange,
+            onMasterVolumeChange = onMasterVolumeChange,
+            onVibrationChange = onVibrationChange,
+            onVibrationIntensityChange = onVibrationIntensityChange,
+            onDifficultyChange = onDifficultyChange,
             modifier = Modifier.weight(1f, fill = false),
           )
         }
@@ -217,6 +234,8 @@ fun BunkerSettingsDialog(
 @Composable
 private fun GraphicsSettingsBody(
   gfx: GraphicsSettings,
+  performanceMode: Boolean,
+  onPerformanceModeChange: (Boolean) -> Unit,
   onSelectPreset: (GraphicsQualityPreset) -> Unit,
   onUpdate: (GraphicsSettings) -> Unit,
   modifier: Modifier = Modifier,
@@ -235,6 +254,55 @@ private fun GraphicsSettingsBody(
     modifier = modifier.fillMaxWidth().verticalScroll(scroll),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
+    // One-tap Extreme Performance / Anti-Crash Toggle Banner
+    Surface(
+      color = if (performanceMode) PhosphorGreen.copy(alpha = 0.16f) else ObsidianBunker,
+      shape = RoundedCornerShape(10.dp),
+      border = BorderStroke(1.2.dp, if (performanceMode) PhosphorGreen else BioAmber.copy(alpha = 0.65f)),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f).padding(end = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Speed,
+            contentDescription = null,
+            tint = if (performanceMode) PhosphorGreen else BioAmber,
+            modifier = Modifier.size(22.dp),
+          )
+          Column {
+            Text(
+              text = "ULTRA PERFORMANS MODU (DÜŞÜK CİHAZ)",
+              style = MaterialTheme.typography.labelLarge,
+              color = if (performanceMode) PhosphorGreen else BioAmber,
+            )
+            Text(
+              text = "Grafik, gölge, titreşim ve arka plan seslerini en düşüğe çekip çökmeyi önler.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TelemetryMuted,
+            )
+          }
+        }
+        Switch(
+          checked = performanceMode,
+          onCheckedChange = onPerformanceModeChange,
+          colors =
+            SwitchDefaults.colors(
+              checkedThumbColor = ObsidianBunker,
+              checkedTrackColor = PhosphorGreen,
+            ),
+          modifier = Modifier.testTag("settings_performance_mode_switch"),
+        )
+      }
+    }
+
     // Active Profile Telemetry Card
     Box(
       modifier =
@@ -276,7 +344,7 @@ private fun GraphicsSettingsBody(
       }
     }
 
-    // 1. Quality Preset Chips (including 4K SİNEMATİK)
+    // 1. Quality Preset Chips (including PERFORMANS & 4K SİNEMATİK)
     Text(
       text = "HAZIR GÖRÜNTÜ PROFİLLERİ",
       style = MaterialTheme.typography.labelMedium,
@@ -287,6 +355,7 @@ private fun GraphicsSettingsBody(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       listOf(
+        GraphicsQualityPreset.PERFORMANCE,
         GraphicsQualityPreset.LOW,
         GraphicsQualityPreset.MEDIUM,
         GraphicsQualityPreset.HIGH,
@@ -296,6 +365,7 @@ private fun GraphicsSettingsBody(
         val selected = gfx.preset == preset
         val accent =
           when (preset) {
+            GraphicsQualityPreset.PERFORMANCE -> PhosphorGreen
             GraphicsQualityPreset.EXTREME_4K -> AlarmCrimson
             GraphicsQualityPreset.ULTRA -> BioAmber
             else -> PhosphorGreen
@@ -322,7 +392,7 @@ private fun GraphicsSettingsBody(
       }
     }
 
-    // 2. Resolution Scale (up to 4K 2.5x)
+    // 2. Resolution Scale (0.50x .. 2.50x)
     Column(
       modifier =
         Modifier.fillMaxWidth()
@@ -350,8 +420,8 @@ private fun GraphicsSettingsBody(
         onValueChange = {
           onUpdate(gfx.copy(preset = GraphicsQualityPreset.CUSTOM, resolutionScale = it))
         },
-        valueRange = 0.75f..2.50f,
-        steps = 6,
+        valueRange = 0.50f..2.50f,
+        steps = 7,
         colors =
           SliderDefaults.colors(
             thumbColor = if (gfx.resolutionScale >= 2.2f) AlarmCrimson else PhosphorGreen,
@@ -363,11 +433,11 @@ private fun GraphicsSettingsBody(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         listOf(
+          0.55f to "0.55x",
           0.75f to "0.75x",
           1.00f to "1.0x",
           1.50f to "2K (1.5x)",
-          2.00f to "QHD (2.0x)",
-          2.50f to "4K UHD (2.5x)",
+          2.50f to "4K (2.5x)",
         ).forEach { (scale, tag) ->
           val active = kotlin.math.abs(gfx.resolutionScale - scale) < 0.08f
           OptionPill(
@@ -423,7 +493,7 @@ private fun GraphicsSettingsBody(
       ) {
         Text("DOKU KESKİNLİĞİ & FPS LİMİTİ", style = MaterialTheme.typography.labelMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-          listOf(2, 4, 8, 16).forEach { af ->
+          listOf(1, 2, 4, 8, 16).forEach { af ->
             OptionPill(
               label = "${af}xAF",
               selected = gfx.anisotropy == af,
@@ -538,12 +608,175 @@ private fun ControlsAndAudioBody(
   onSensitivityChange: (Float) -> Unit,
   onMicDefaultChange: (Boolean) -> Unit,
   onOrientationModeChange: (OrientationFixMode) -> Unit,
+  onAudioModeChange: (AudioQualityMode) -> Unit,
+  onMasterVolumeChange: (Float) -> Unit,
+  onVibrationChange: (Boolean) -> Unit,
+  onVibrationIntensityChange: (Float) -> Unit,
+  onDifficultyChange: (GameDifficulty) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Column(
     modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    // Difficulty Level Selector
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(10.dp))
+          .background(ObsidianBunker.copy(alpha = 0.65f))
+          .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("ZORLUK SEVİYESİ", style = MaterialTheme.typography.labelLarge, color = BioAmber)
+        Text(
+          text = settings.difficulty.label,
+          style = MaterialTheme.typography.labelLarge,
+          color = if (settings.difficulty == GameDifficulty.NIGHTMARE) AlarmCrimson else PhosphorGreen,
+        )
+      }
+      Text(
+        text = settings.difficulty.subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = TelemetryMuted,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        GameDifficulty.entries.forEach { diff ->
+          val active = settings.difficulty == diff
+          val accent =
+            when (diff) {
+              GameDifficulty.EASY -> PhosphorGreen
+              GameDifficulty.NORMAL -> BioAmber
+              GameDifficulty.HARD -> Color(0xFFFF7043)
+              GameDifficulty.NIGHTMARE -> AlarmCrimson
+            }
+          OptionPill(
+            label = diff.label,
+            selected = active,
+            accent = accent,
+            onClick = { onDifficultyChange(diff) },
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+    // Master Audio Volume & Audio Quality Mode
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(10.dp))
+          .background(ObsidianBunker.copy(alpha = 0.65f))
+          .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.VolumeUp,
+            contentDescription = null,
+            tint = PhosphorGreen,
+            modifier = Modifier.size(18.dp),
+          )
+          Text("ANA SES SEVİYESİ & EFEKT MOTORU", style = MaterialTheme.typography.labelLarge)
+        }
+        Text(
+          text = if (settings.audioMode == AudioQualityMode.MUTE) "SESSİZ" else "%${(settings.masterVolume * 100).toInt()}",
+          style = MaterialTheme.typography.labelLarge,
+          color = if (settings.audioMode == AudioQualityMode.MUTE) AlarmCrimson else PhosphorGreen,
+        )
+      }
+      Slider(
+        value = settings.masterVolume,
+        onValueChange = onMasterVolumeChange,
+        valueRange = 0f..1f,
+        colors =
+          SliderDefaults.colors(
+            thumbColor = PhosphorGreen,
+            activeTrackColor = PhosphorGreen,
+          ),
+      )
+      Text(
+        text = settings.audioMode.subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = TelemetryMuted,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        AudioQualityMode.entries.forEach { mode ->
+          val active = settings.audioMode == mode
+          val accent =
+            when (mode) {
+              AudioQualityMode.FULL -> PhosphorGreen
+              AudioQualityMode.LIGHT -> BioAmber
+              AudioQualityMode.MUTE -> AlarmCrimson
+            }
+          OptionPill(
+            label = mode.label,
+            selected = active,
+            accent = accent,
+            onClick = { onAudioModeChange(mode) },
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+
+    GraphicsToggleRow(
+      title = "Dokunsal Titreşim (Haptic Gerilim Motoru)",
+      subtitle = "Yaratık yakınlığı, su birikintisi, kapı kilidi, adım ve yakalanma titreşimleri",
+      checked = settings.vibrationEnabled,
+      onCheckedChange = onVibrationChange,
+    )
+
+    if (settings.vibrationEnabled) {
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianBunker.copy(alpha = 0.65f))
+            .padding(12.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text("Titreşim Hassasiyeti & Şiddeti", style = MaterialTheme.typography.labelLarge)
+          Text(
+            text = "%${(settings.vibrationIntensity * 100).toInt()}",
+            style = MaterialTheme.typography.labelLarge,
+            color = BioAmber,
+          )
+        }
+        Slider(
+          value = settings.vibrationIntensity,
+          onValueChange = onVibrationIntensityChange,
+          valueRange = 0.25f..1.50f,
+          colors =
+            SliderDefaults.colors(
+              thumbColor = BioAmber,
+              activeTrackColor = BioAmber,
+            ),
+        )
+      }
+    }
+
     Column(
       modifier =
         Modifier.fillMaxWidth()

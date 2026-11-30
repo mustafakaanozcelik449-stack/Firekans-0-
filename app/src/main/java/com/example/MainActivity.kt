@@ -63,6 +63,8 @@ import com.example.ui.EvacuationKeypadDialog
 import com.example.ui.GameResultScreen
 import com.example.ui.InGameTopOverlay
 import com.example.ui.LobbyScreen
+import com.example.ui.NativeGameHud
+import com.example.ui.NativeGlSurfaceContainer
 import com.example.ui.WaitingLobbyOverlay
 import com.example.ui.theme.AlarmCrimson
 import com.example.ui.theme.BioAmber
@@ -70,9 +72,25 @@ import com.example.ui.theme.BunkerSteel
 import com.example.ui.theme.FrekansZeroTheme
 import com.example.ui.theme.ObsidianBunker
 import com.example.ui.theme.PhosphorGreen
+import com.example.data.GoogleAuthHelper
 import com.example.viewmodel.GameViewModel
-import com.example.webview.GameWebViewContainer
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.credentials.CredentialManager
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+
+private fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+  val listener = FirebaseAuth.AuthStateListener { auth -> trySend(auth.currentUser) }
+  addAuthStateListener(listener)
+  awaitClose { removeAuthStateListener(listener) }
+}
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,20 +111,50 @@ class MainActivity : ComponentActivity() {
         val engineError by gameViewModel.engineError.collectAsStateWithLifecycle()
         val authError by gameViewModel.authError.collectAsStateWithLifecycle()
         val authBusy by gameViewModel.authBusy.collectAsStateWithLifecycle()
+        val activeEngine by gameViewModel.activeEngine.collectAsStateWithLifecycle()
         val activeAchievementToast by
           gameViewModel.activeAchievementToast.collectAsStateWithLifecycle()
+        val onlineUseFirebase by gameViewModel.onlineUseFirebase.collectAsStateWithLifecycle()
+        val firebaseUser by
+          Firebase.auth.authStateFlow().collectAsStateWithLifecycle(
+            initialValue = Firebase.auth.currentUser
+          )
         val context = LocalContext.current
+        val appScope = rememberCoroutineScope()
+        val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
+        var pendingMicLaunchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
         val micPermissionLauncher =
           rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             gameViewModel.updateMicPermission(granted)
+            val pending = pendingMicLaunchAction
+            pendingMicLaunchAction = null
+            pending?.invoke()
           }
+
+        val launchWithOptionalMicPrompt: (() -> Unit) -> Unit = { launchAction ->
+          if (!hasMicPermission && settings.micEnabled) {
+            pendingMicLaunchAction = launchAction
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          } else {
+            launchAction()
+          }
+        }
 
         LaunchedEffect(Unit) {
           val granted =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
               PackageManager.PERMISSION_GRANTED
           gameViewModel.updateMicPermission(granted)
+          GoogleAuthHelper.attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+              gameViewModel.syncGoogleAccount(Firebase.auth.currentUser?.displayName)
+            },
+            onUnauthenticated = {},
+            scope = appScope,
+          )
         }
 
         val keepAwake = screenState is ScreenState.SessionActive
@@ -159,10 +207,14 @@ class MainActivity : ComponentActivity() {
           }
 
           if (screenState is ScreenState.SessionActive) {
-            GameWebViewContainer(
-              viewModel = gameViewModel,
-              modifier = Modifier.fillMaxSize(),
-            )
+            activeEngine?.let { engine ->
+              key(engine) {
+                NativeGlSurfaceContainer(
+                  engine = engine,
+                  modifier = Modifier.fillMaxSize(),
+                )
+              }
+            }
           }
 
           if (waitingForInitialRotation) {
@@ -197,7 +249,7 @@ class MainActivity : ComponentActivity() {
                       ) {
                         CircularProgressIndicator(color = PhosphorGreen)
                       }
-                    } else if (settings.activeUsername == null && !settings.isGuest) {
+                    } else if (firebaseUser == null && settings.activeUsername == null && !settings.isGuest) {
                       AuthScreen(
                         authError = authError,
                         authBusy = authBusy,
@@ -205,43 +257,62 @@ class MainActivity : ComponentActivity() {
                         onLogin = gameViewModel::login,
                         onRegister = gameViewModel::register,
                         onContinueAsGuest = gameViewModel::continueAsGuest,
+                        onGoogleSignInSuccess = {
+                          gameViewModel.syncGoogleAccount(Firebase.auth.currentUser?.displayName)
+                        },
                       )
                     } else {
-                      LobbyScreen(
-                        settings = settings,
-                        hasMicPermission = hasMicPermission,
-                        onRequestMicPermission = {
-                          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        onPlayerNameChange = gameViewModel::updatePlayerName,
-                        onSensitivityChange = gameViewModel::updateLookSensitivity,
-                        onMicDefaultChange = gameViewModel::updateMicDefault,
-                        onOrientationModeChange = gameViewModel::updateOrientationMode,
-                        onSelectGraphicsPreset = gameViewModel::applyGraphicsPreset,
-                        onUpdateGraphics = gameViewModel::updateGraphicsSettings,
-                        onResumeSaved = gameViewModel::resumeSavedSolo,
-                        onDeleteSaved = gameViewModel::clearSavedSolo,
-                        onLogout = gameViewModel::logout,
-                        onStartOffline = gameViewModel::startOfflineSolo,
-                        onStartQuickMatch = {
-                          if (!hasMicPermission && settings.micEnabled) {
+                      key(firebaseUser?.uid ?: "local") {
+                        LobbyScreen(
+                          settings = settings,
+                          hasMicPermission = hasMicPermission,
+                          isGoogleSignedIn = firebaseUser != null,
+                          googleUserName = firebaseUser?.displayName,
+                          onlineUseFirebase = onlineUseFirebase,
+                          onToggleOnlineUseFirebase = gameViewModel::setOnlineUseFirebase,
+                          onGoogleSignInSuccess = {
+                            gameViewModel.syncGoogleAccount(Firebase.auth.currentUser?.displayName)
+                          },
+                          onRequestMicPermission = {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                          }
-                          gameViewModel.startQuickMatch()
-                        },
-                        onCreateRoom = {
-                          if (!hasMicPermission && settings.micEnabled) {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                          }
-                          gameViewModel.createPrivateRoom()
-                        },
-                        onJoinRoom = { code ->
-                          if (!hasMicPermission && settings.micEnabled) {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                          }
-                          gameViewModel.joinPrivateRoom(code)
-                        },
-                      )
+                          },
+                          onPlayerNameChange = gameViewModel::updatePlayerName,
+                          onSensitivityChange = gameViewModel::updateLookSensitivity,
+                          onMicDefaultChange = gameViewModel::updateMicDefault,
+                          onOrientationModeChange = gameViewModel::updateOrientationMode,
+                          onPerformanceModeChange = gameViewModel::togglePerformanceMode,
+                          onAudioModeChange = gameViewModel::updateAudioMode,
+                          onMasterVolumeChange = gameViewModel::updateMasterVolume,
+                          onVibrationChange = gameViewModel::updateVibrationEnabled,
+                          onVibrationIntensityChange = gameViewModel::updateVibrationIntensity,
+                          onDifficultyChange = gameViewModel::updateDifficulty,
+                          onAbsurdModeChange = gameViewModel::updateAbsurdMode,
+                          onSelectGraphicsPreset = gameViewModel::applyGraphicsPreset,
+                          onUpdateGraphics = gameViewModel::updateGraphicsSettings,
+                          onResumeSaved = gameViewModel::resumeSavedSolo,
+                          onDeleteSaved = gameViewModel::clearSavedSolo,
+                          onLogout = {
+                            GoogleAuthHelper.signOut(
+                              credentialManager = credentialManager,
+                              scope = appScope,
+                              beforeSignOut = { gameViewModel.logout() },
+                            )
+                          },
+                          onStartOffline = gameViewModel::startOfflineSolo,
+                          onStartElevatorHub = {
+                            launchWithOptionalMicPrompt { gameViewModel.startElevatorHub() }
+                          },
+                          onStartQuickMatch = {
+                            launchWithOptionalMicPrompt { gameViewModel.startQuickMatch() }
+                          },
+                          onCreateRoom = {
+                            launchWithOptionalMicPrompt { gameViewModel.createPrivateRoom() }
+                          },
+                          onJoinRoom = { code ->
+                            launchWithOptionalMicPrompt { gameViewModel.joinPrivateRoom(code) }
+                          },
+                        )
+                      }
                     }
                   }
 
@@ -257,6 +328,12 @@ class MainActivity : ComponentActivity() {
                           onLeave = gameViewModel::leaveSession,
                         )
                       } else {
+                        activeEngine?.let { engine ->
+                          NativeGameHud(
+                            engine = engine,
+                            modifier = Modifier.fillMaxSize(),
+                          )
+                        }
                         InGameTopOverlay(
                           session = state,
                           settings = settings,
@@ -265,6 +342,12 @@ class MainActivity : ComponentActivity() {
                           onSensitivityChange = gameViewModel::updateLookSensitivity,
                           onMicDefaultChange = gameViewModel::updateMicDefault,
                           onOrientationModeChange = gameViewModel::updateOrientationMode,
+                          onPerformanceModeChange = gameViewModel::togglePerformanceMode,
+                          onAudioModeChange = gameViewModel::updateAudioMode,
+                          onMasterVolumeChange = gameViewModel::updateMasterVolume,
+                          onVibrationChange = gameViewModel::updateVibrationEnabled,
+                          onVibrationIntensityChange = gameViewModel::updateVibrationIntensity,
+                          onDifficultyChange = gameViewModel::updateDifficulty,
                           onSelectGraphicsPreset = gameViewModel::applyGraphicsPreset,
                           onUpdateGraphics = gameViewModel::updateGraphicsSettings,
                           onSaveProgress = gameViewModel::saveCurrentSoloGame,

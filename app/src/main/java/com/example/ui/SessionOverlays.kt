@@ -62,6 +62,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.model.AudioQualityMode
+import com.example.model.GameDifficulty
 import com.example.model.GameMode
 import com.example.model.GamePhase
 import com.example.model.GameResultData
@@ -179,7 +181,7 @@ fun WaitingLobbyOverlay(
         // Squad List
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            text = "EKİP LİSTESİ (${session.players.size}/4)",
+            text = "EKİP LİSTESİ (${session.players.size}/${session.maxPlayers})",
             style = MaterialTheme.typography.labelLarge,
             color = TelemetryMuted,
           )
@@ -271,6 +273,12 @@ fun InGameTopOverlay(
   onSensitivityChange: (Float) -> Unit,
   onMicDefaultChange: (Boolean) -> Unit,
   onOrientationModeChange: (OrientationFixMode) -> Unit,
+  onPerformanceModeChange: (Boolean) -> Unit,
+  onAudioModeChange: (AudioQualityMode) -> Unit,
+  onMasterVolumeChange: (Float) -> Unit,
+  onVibrationChange: (Boolean) -> Unit,
+  onVibrationIntensityChange: (Float) -> Unit,
+  onDifficultyChange: (GameDifficulty) -> Unit,
   onSelectGraphicsPreset: (GraphicsQualityPreset) -> Unit,
   onUpdateGraphics: (GraphicsSettings) -> Unit,
   onSaveProgress: () -> Unit,
@@ -310,8 +318,11 @@ fun InGameTopOverlay(
       ) {
         Text(
           text =
-            if (session.mode == GameMode.OFFLINE) "ÇEVRİMDIŞI"
-            else "ODA #${session.roomCode}",
+            when (session.mode) {
+              GameMode.OFFLINE -> "ÇEVRİMDIŞI"
+              GameMode.ELEVATOR_HUB -> "ASANSÖR HUB"
+              else -> "ODA #${session.roomCode}"
+            },
           style = MaterialTheme.typography.labelSmall,
           color = PhosphorGreen,
         )
@@ -476,6 +487,8 @@ fun InGameTopOverlay(
               when {
                 session.mode == GameMode.OFFLINE ->
                   "İlerlemen otomatik olarak kaydedilip ana menüye dönülecektir."
+                session.mode == GameMode.ELEVATOR_HUB ->
+                  "Asansör İstasyonundan çıkıp ana menüye dönmek istiyor musunuz?"
                 session.role == RoomRole.HOST ->
                   "Host olduğunuz için çıkarsanız bu geçici oda kapanacaktır. Emin misiniz?"
                 else ->
@@ -519,6 +532,12 @@ fun InGameTopOverlay(
       onSensitivityChange = onSensitivityChange,
       onMicDefaultChange = onMicDefaultChange,
       onOrientationModeChange = onOrientationModeChange,
+      onPerformanceModeChange = onPerformanceModeChange,
+      onAudioModeChange = onAudioModeChange,
+      onMasterVolumeChange = onMasterVolumeChange,
+      onVibrationChange = onVibrationChange,
+      onVibrationIntensityChange = onVibrationIntensityChange,
+      onDifficultyChange = onDifficultyChange,
       onSelectGraphicsPreset = onSelectGraphicsPreset,
       onUpdateGraphics = onUpdateGraphics,
       onDismiss = { showSettingsDialog = false },

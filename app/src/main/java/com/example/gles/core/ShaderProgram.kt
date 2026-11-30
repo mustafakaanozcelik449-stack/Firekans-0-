@@ -1,0 +1,602 @@
+package com.example.gles.core
+
+import android.opengl.GLES30
+import android.util.Log
+
+private const val TAG = "ShaderProgram"
+
+class ShaderProgram(
+  private val vertexSrc: String,
+  private val fragmentSrc: String,
+) {
+  var programId: Int = 0
+    private set
+  private val uniformCache = HashMap<String, Int>(32)
+
+  private fun ensureCompiled(): Int {
+    if (programId != 0 && GLES30.glIsProgram(programId)) {
+      return programId
+    }
+    programId = 0
+    uniformCache.clear()
+
+    val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexSrc)
+    val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSrc)
+    val pid = GLES30.glCreateProgram()
+    if (pid == 0) {
+      GLES30.glDeleteShader(vs)
+      GLES30.glDeleteShader(fs)
+      throw IllegalStateException("glCreateProgram returned 0 (no active OpenGL context)")
+    }
+    GLES30.glAttachShader(pid, vs)
+    GLES30.glAttachShader(pid, fs)
+    GLES30.glLinkProgram(pid)
+
+    val linkStatus = IntArray(1)
+    GLES30.glGetProgramiv(pid, GLES30.GL_LINK_STATUS, linkStatus, 0)
+    GLES30.glDeleteShader(vs)
+    GLES30.glDeleteShader(fs)
+    if (linkStatus[0] == 0) {
+      val info = GLES30.glGetProgramInfoLog(pid)
+      GLES30.glDeleteProgram(pid)
+      Log.e(TAG, "Program link error: $info")
+      throw IllegalStateException("Shader link failed: $info")
+    }
+    programId = pid
+    return pid
+  }
+
+  private fun compileShader(type: Int, src: String): Int {
+    val id = GLES30.glCreateShader(type)
+    if (id == 0) {
+      throw IllegalStateException("glCreateShader($type) returned 0 (no active OpenGL context)")
+    }
+    GLES30.glShaderSource(id, src)
+    GLES30.glCompileShader(id)
+    val status = IntArray(1)
+    GLES30.glGetShaderiv(id, GLES30.GL_COMPILE_STATUS, status, 0)
+    if (status[0] == 0) {
+      val info = GLES30.glGetShaderInfoLog(id)
+      GLES30.glDeleteShader(id)
+      Log.e(TAG, "Shader compile error ($type): $info")
+      throw IllegalStateException("Shader compile failed: $info")
+    }
+    return id
+  }
+
+  fun invalidateGl() {
+    programId = 0
+    uniformCache.clear()
+  }
+
+  fun use() {
+    val pid = ensureCompiled()
+    GLES30.glUseProgram(pid)
+  }
+
+  fun loc(name: String): Int {
+    val pid = ensureCompiled()
+    return uniformCache.getOrPut(name) { GLES30.glGetUniformLocation(pid, name) }
+  }
+
+  fun setMat4(name: String, mat: FloatArray) {
+    val l = loc(name)
+    if (l >= 0) GLES30.glUniformMatrix4fv(l, 1, false, mat, 0)
+  }
+
+  fun setInt(name: String, v: Int) {
+    val l = loc(name)
+    if (l >= 0) GLES30.glUniform1i(l, v)
+  }
+
+  fun setFloat(name: String, v: Float) {
+    val l = loc(name)
+    if (l >= 0) GLES30.glUniform1f(l, v)
+  }
+
+  fun setVec2(name: String, x: Float, y: Float) {
+    val l = loc(name)
+    if (l >= 0) GLES30.glUniform2f(l, x, y)
+  }
+
+  fun setVec3(name: String, x: Float, y: Float, z: Float) {
+    val l = loc(name)
+    if (l >= 0) GLES30.glUniform3f(l, x, y, z)
+  }
+
+  fun setVec3(name: String, c: Color3) {
+    setVec3(name, c.r, c.g, c.b)
+  }
+
+  fun setVec4(name: String, x: Float, y: Float, z: Float, w: Float) {
+    val l = loc(name)
+    if (l >= 0) GLES30.glUniform4f(l, x, y, z, w)
+  }
+
+  fun dispose() {
+    if (programId != 0) {
+      GLES30.glDeleteProgram(programId)
+      programId = 0
+    }
+    uniformCache.clear()
+  }
+}
+
+/**
+ * Main OpenGL ES 3.0 Bunker Lit + Normal-Mapped + Tactical Flashlight + UV + Fog Shader.
+ */
+class BunkerWorldShader {
+  val program = ShaderProgram(WORLD_VERT, WORLD_FRAG)
+
+  fun setPointLights(
+    positions: FloatArray,
+    colors: FloatArray,
+    ranges: FloatArray,
+    count: Int,
+  ) {
+    val clamped = count.coerceIn(0, MAX_POINT_LIGHTS)
+    program.setInt("uPointCount", clamped)
+    if (clamped > 0) {
+      val posLoc = program.loc("uPointPos")
+      val colLoc = program.loc("uPointColor")
+      val rngLoc = program.loc("uPointRange")
+      if (posLoc >= 0) GLES30.glUniform3fv(posLoc, clamped, positions, 0)
+      if (colLoc >= 0) GLES30.glUniform3fv(colLoc, clamped, colors, 0)
+      if (rngLoc >= 0) GLES30.glUniform1fv(rngLoc, clamped, ranges, 0)
+    }
+  }
+
+  fun dispose() = program.dispose()
+
+  companion object {
+    const val MAX_POINT_LIGHTS = 10
+
+    private const val WORLD_VERT = """#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUv;
+
+uniform mat4 uModel;
+uniform mat4 uViewProj;
+uniform vec2 uUvRepeat;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec2 vUv;
+
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(uModel) * aNormal);
+  vUv = aUv * uUvRepeat;
+  gl_Position = uViewProj * wp;
+}
+"""
+
+    private const val WORLD_FRAG = """#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec2 vUv;
+
+uniform sampler2D uDiffuseMap;
+uniform sampler2D uNormalMap;
+uniform sampler2D uFlashCookieMap;
+
+uniform int uHasDiffuse;
+uniform int uHasNormal;
+uniform int uHasFlashCookie;
+uniform int uUnlit;
+uniform float uNormalStrength;
+
+uniform vec4 uBaseColor;
+uniform vec3 uEmissiveColor;
+uniform float uEmissiveIntensity;
+uniform float uMetallic;
+uniform float uRoughness;
+uniform float uUvClue;
+
+uniform vec3 uCameraPos;
+uniform vec3 uAmbientSky;
+uniform vec3 uAmbientGround;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform float uExposure;
+
+uniform vec3 uFlashPos;
+uniform vec3 uFlashDir;
+uniform vec3 uFlashRight;
+uniform vec3 uFlashUp;
+uniform vec3 uFlashColor;
+uniform float uFlashIntensity;
+uniform float uFlashCosInner;
+uniform float uFlashCosOuter;
+uniform float uFlashRange;
+uniform int uFlashUvMode;
+
+uniform int uPointCount;
+uniform vec3 uPointPos[10];
+uniform vec3 uPointColor[10];
+uniform float uPointRange[10];
+
+out vec4 fragColor;
+
+vec3 perturbNormal(vec3 N, vec3 pos, vec2 uv) {
+  vec3 mapN = texture(uNormalMap, uv).xyz * 2.0 - 1.0;
+  mapN.xy *= uNormalStrength;
+  vec3 dp1 = dFdx(pos);
+  vec3 dp2 = dFdy(pos);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-6);
+  mat3 TBN = mat3(T * invmax, B * invmax, N);
+  return normalize(TBN * mapN);
+}
+
+vec3 acesToneMap(vec3 x) {
+  float a = 2.51;
+  float b = 0.03;
+  float c = 2.43;
+  float d = 0.59;
+  float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+void main() {
+  vec4 texCol = uHasDiffuse == 1 ? texture(uDiffuseMap, vUv) : vec4(1.0);
+  vec4 albedo = texCol * uBaseColor;
+  if (albedo.a < 0.03) discard;
+
+  vec3 viewVec = uCameraPos - vWorldPos;
+  float distCam = length(viewVec);
+  vec3 V = viewVec / max(distCam, 1e-4);
+
+  vec3 totalLight = vec3(0.0);
+
+  if (uUnlit == 1) {
+    totalLight = albedo.rgb + uEmissiveColor * uEmissiveIntensity;
+  } else {
+    vec3 N = normalize(vWorldNormal);
+    if (uHasNormal == 1) {
+      N = perturbNormal(N, vWorldPos, vUv);
+    }
+
+    // Hemisphere ambient
+    float hemi = N.y * 0.5 + 0.5;
+    vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi) * albedo.rgb;
+    totalLight += ambient;
+
+    float shininess = mix(96.0, 6.0, clamp(uRoughness, 0.05, 0.98));
+    float specScale = mix(0.18, 0.95, clamp(1.0 - uRoughness + uMetallic * 0.4, 0.0, 1.0));
+
+    // Tactical Flashlight Spotlight + Optical Cookie
+    float uvBoost = 0.0;
+    if (uFlashIntensity > 0.005) {
+      vec3 toSurf = vWorldPos - uFlashPos;
+      float fDist = length(toSurf);
+      if (fDist < uFlashRange) {
+        vec3 Lf = toSurf / max(fDist, 1e-4);
+        float cosTheta = dot(Lf, normalize(uFlashDir));
+        float cone = smoothstep(uFlashCosOuter, uFlashCosInner, cosTheta);
+        if (cone > 0.001) {
+          float att = clamp(1.0 - (fDist / uFlashRange), 0.0, 1.0);
+          att = att * att;
+          float cookie = 1.0;
+          if (uHasFlashCookie == 1) {
+            float projX = dot(Lf, uFlashRight) / max(0.001, sqrt(1.0 - uFlashCosOuter * uFlashCosOuter));
+            float projY = dot(Lf, uFlashUp) / max(0.001, sqrt(1.0 - uFlashCosOuter * uFlashCosOuter));
+            vec2 cuv = vec2(projX * 0.5 + 0.5, projY * 0.5 + 0.5);
+            cookie = texture(uFlashCookieMap, clamp(cuv, 0.0, 1.0)).r;
+          }
+          vec3 L = -Lf;
+          float ndotl = max(dot(N, L), 0.0);
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), shininess) * specScale;
+          float fPower = uFlashIntensity * cone * att * cookie;
+          totalLight += uFlashColor * fPower * (albedo.rgb * ndotl + vec3(spec));
+          if (uFlashUvMode == 1) {
+            uvBoost = cone * att;
+          }
+        }
+      }
+    }
+
+    // Dynamic Point Lights
+    for (int i = 0; i < 10; i++) {
+      if (i >= uPointCount) break;
+      vec3 toLight = uPointPos[i] - vWorldPos;
+      float d = length(toLight);
+      float range = max(uPointRange[i], 0.1);
+      if (d < range) {
+        vec3 L = toLight / max(d, 1e-4);
+        float att = clamp(1.0 - (d / range), 0.0, 1.0);
+        att = att * att;
+        float ndotl = max(dot(N, L), 0.0);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), shininess) * specScale * 0.7;
+        totalLight += uPointColor[i] * att * (albedo.rgb * ndotl + vec3(spec));
+      }
+    }
+
+    totalLight += uEmissiveColor * uEmissiveIntensity;
+
+    // UV Phosphorescent Wall Clue illumination
+    if (uUvClue > 0.5) {
+      float alphaReveal = mix(0.06, 1.0, clamp(uvBoost * 2.4, 0.0, 1.0));
+      albedo.a *= alphaReveal;
+      totalLight += texCol.rgb * uvBoost * 2.2;
+    }
+  }
+
+  // Exponential Squared Horror Fog
+  float fogFactor = 1.0 - exp(-pow(distCam * uFogDensity, 2.0));
+  vec3 litFogged = mix(totalLight, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+  // Exposure + ACES Filmic Tone Mapping + Gamma
+  vec3 mapped = acesToneMap(litFogged * uExposure);
+  mapped = pow(mapped, vec3(1.0 / 2.2));
+  fragColor = vec4(mapped, albedo.a);
+}
+"""
+  }
+}
+
+/**
+ * Offscreen HDR-ish Render Target + Fullscreen Post-Process Shader
+ * (Resolution Scaling + Vignette + Chromatic Aberration + Film Grain + Bloom Tint).
+ */
+class PostProcessPipeline {
+  private var fboId = 0
+  private var colorTexId = 0
+  private var depthRboId = 0
+  private var width = 0
+  private var height = 0
+  private var quad: GpuMesh? = null
+  private val shader = ShaderProgram(POST_VERT, POST_FRAG)
+  var isTargetReady: Boolean = false
+    private set
+
+  fun invalidateGl() {
+    fboId = 0
+    colorTexId = 0
+    depthRboId = 0
+    width = 0
+    height = 0
+    isTargetReady = false
+    quad = null
+    shader.invalidateGl()
+  }
+
+  fun ensureTarget(targetW: Int, targetH: Int): Boolean {
+    val maxTexArr = IntArray(1)
+    val maxRbArr = IntArray(1)
+    GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTexArr, 0)
+    GLES30.glGetIntegerv(GLES30.GL_MAX_RENDERBUFFER_SIZE, maxRbArr, 0)
+    val maxDim = listOf(maxTexArr[0], maxRbArr[0], 2560).filter { it >= 64 }.minOrNull() ?: 2048
+
+    val w = targetW.coerceIn(64, maxDim)
+    val h = targetH.coerceIn(64, maxDim)
+    if (w == width && h == height && fboId != 0 && isTargetReady) return true
+
+    releaseTarget()
+    width = w
+    height = h
+
+    if (buildFramebuffer(w, h, GLES30.GL_DEPTH_COMPONENT24)) {
+      isTargetReady = true
+      if (quad == null) {
+        quad = MeshBuilders.createScreenQuad()
+      }
+      return true
+    }
+
+    releaseTarget()
+    if (buildFramebuffer(w, h, GLES30.GL_DEPTH_COMPONENT16)) {
+      isTargetReady = true
+      if (quad == null) {
+        quad = MeshBuilders.createScreenQuad()
+      }
+      return true
+    }
+
+    releaseTarget()
+    isTargetReady = false
+    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    return false
+  }
+
+  private fun buildFramebuffer(w: Int, h: Int, depthFormat: Int): Boolean {
+    val fbos = IntArray(1)
+    val texs = IntArray(1)
+    val rbos = IntArray(1)
+    GLES30.glGenFramebuffers(1, fbos, 0)
+    GLES30.glGenTextures(1, texs, 0)
+    GLES30.glGenRenderbuffers(1, rbos, 0)
+    fboId = fbos[0]
+    colorTexId = texs[0]
+    depthRboId = rbos[0]
+    if (fboId == 0 || colorTexId == 0 || depthRboId == 0) {
+      return false
+    }
+
+    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorTexId)
+    GLES30.glTexImage2D(
+      GLES30.GL_TEXTURE_2D,
+      0,
+      GLES30.GL_RGBA8,
+      w,
+      h,
+      0,
+      GLES30.GL_RGBA,
+      GLES30.GL_UNSIGNED_BYTE,
+      null,
+    )
+    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+    GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, depthRboId)
+    GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, depthFormat, w, h)
+
+    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+    GLES30.glFramebufferTexture2D(
+      GLES30.GL_FRAMEBUFFER,
+      GLES30.GL_COLOR_ATTACHMENT0,
+      GLES30.GL_TEXTURE_2D,
+      colorTexId,
+      0,
+    )
+    GLES30.glFramebufferRenderbuffer(
+      GLES30.GL_FRAMEBUFFER,
+      GLES30.GL_DEPTH_ATTACHMENT,
+      GLES30.GL_RENDERBUFFER,
+      depthRboId,
+    )
+    val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+      Log.w(TAG, "PostProcess FBO incomplete (status=$status, depth=$depthFormat, ${w}x${h})")
+      return false
+    }
+    return true
+  }
+
+  fun bindForScenePass() {
+    if (isTargetReady && fboId != 0) {
+      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+      GLES30.glViewport(0, 0, width, height)
+    } else {
+      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    }
+  }
+
+  fun renderToScreen(
+    screenW: Int,
+    screenH: Int,
+    timeSec: Float,
+    bloomStrength: Float,
+    chromaticAmount: Float,
+    grainAmount: Float,
+    vignetteStrength: Float,
+    damageFlash: Float,
+  ) {
+    if (!isTargetReady || fboId == 0 || colorTexId == 0) return
+    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    GLES30.glViewport(0, 0, screenW, screenH)
+    GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+
+    shader.use()
+    GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorTexId)
+    shader.setInt("uScreenTex", 0)
+    shader.setVec2("uTexelSize", 1f / width.coerceAtLeast(1), 1f / height.coerceAtLeast(1))
+    shader.setFloat("uTime", timeSec)
+    shader.setFloat("uBloom", bloomStrength)
+    shader.setFloat("uChromatic", chromaticAmount)
+    shader.setFloat("uGrain", grainAmount)
+    shader.setFloat("uVignette", vignetteStrength)
+    shader.setFloat("uDamageFlash", damageFlash)
+    quad?.draw()
+
+    GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+  }
+
+  fun releaseTarget() {
+    if (fboId != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+    if (colorTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(colorTexId), 0)
+    if (depthRboId != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(depthRboId), 0)
+    fboId = 0
+    colorTexId = 0
+    depthRboId = 0
+    width = 0
+    height = 0
+    isTargetReady = false
+  }
+
+  fun dispose() {
+    releaseTarget()
+    quad?.dispose()
+    quad = null
+    shader.dispose()
+  }
+
+  companion object {
+    private const val POST_VERT = """#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 2) in vec2 aUv;
+out vec2 vUv;
+void main() {
+  vUv = aUv;
+  gl_Position = vec4(aPos.xy, 0.0, 1.0);
+}
+"""
+
+    private const val POST_FRAG = """#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScreenTex;
+uniform vec2 uTexelSize;
+uniform float uTime;
+uniform float uBloom;
+uniform float uChromatic;
+uniform float uGrain;
+uniform float uVignette;
+uniform float uDamageFlash;
+out vec4 fragColor;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+void main() {
+  vec2 centered = vUv - 0.5;
+  float dist = length(centered);
+
+  vec3 col;
+  if (uChromatic > 0.0001) {
+    vec2 shift = centered * uChromatic * (0.5 + dist);
+    col.r = texture(uScreenTex, clamp(vUv + shift, 0.0, 1.0)).r;
+    col.g = texture(uScreenTex, vUv).g;
+    col.b = texture(uScreenTex, clamp(vUv - shift, 0.0, 1.0)).b;
+  } else {
+    col = texture(uScreenTex, vUv).rgb;
+  }
+
+  if (uBloom > 0.01) {
+    vec2 off = uTexelSize * 2.5;
+    vec3 blur = (
+      texture(uScreenTex, vUv + vec2(off.x, 0.0)).rgb +
+      texture(uScreenTex, vUv - vec2(off.x, 0.0)).rgb +
+      texture(uScreenTex, vUv + vec2(0.0, off.y)).rgb +
+      texture(uScreenTex, vUv - vec2(0.0, off.y)).rgb
+    ) * 0.25;
+    vec3 bright = max(blur - vec3(0.55), vec3(0.0));
+    col += bright * uBloom;
+  }
+
+  float vig = smoothstep(0.88, 0.28, dist);
+  col *= mix(1.0, vig, clamp(uVignette, 0.0, 1.0));
+
+  if (uDamageFlash > 0.01) {
+    col = mix(col, vec3(0.75, 0.04, 0.04), clamp(uDamageFlash * (0.4 + dist), 0.0, 0.85));
+  }
+
+  if (uGrain > 0.001) {
+    float n = hash(vUv * 512.0 + vec2(uTime * 37.0, uTime * 19.0)) - 0.5;
+    col += vec3(n * uGrain);
+  }
+
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+  }
+}

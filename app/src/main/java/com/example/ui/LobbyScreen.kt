@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.GraphicEq
@@ -89,8 +90,16 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.data.GoogleAuthHelper
 import com.example.model.AchievementCatalog
+import com.example.model.AudioQualityMode
+import com.example.model.GameDifficulty
 import com.example.model.GraphicsQualityPreset
 import com.example.model.GraphicsSettings
 import com.example.model.OrientationFixMode
@@ -108,21 +117,58 @@ import com.example.ui.theme.TelemetryMuted
 fun LobbyScreen(
   settings: UserSettings,
   hasMicPermission: Boolean,
+  isGoogleSignedIn: Boolean = false,
+  googleUserName: String? = null,
+  onlineUseFirebase: Boolean = true,
+  onToggleOnlineUseFirebase: (Boolean) -> Unit = {},
+  onGoogleSignInSuccess: () -> Unit = {},
   onRequestMicPermission: () -> Unit,
   onPlayerNameChange: (String) -> Unit,
   onSensitivityChange: (Float) -> Unit,
   onMicDefaultChange: (Boolean) -> Unit,
   onOrientationModeChange: (OrientationFixMode) -> Unit,
+  onPerformanceModeChange: (Boolean) -> Unit,
+  onAudioModeChange: (AudioQualityMode) -> Unit,
+  onMasterVolumeChange: (Float) -> Unit,
+  onVibrationChange: (Boolean) -> Unit,
+  onVibrationIntensityChange: (Float) -> Unit,
+  onDifficultyChange: (GameDifficulty) -> Unit,
+  onAbsurdModeChange: (Boolean) -> Unit = {},
   onSelectGraphicsPreset: (GraphicsQualityPreset) -> Unit,
   onUpdateGraphics: (GraphicsSettings) -> Unit,
   onResumeSaved: () -> Unit,
   onDeleteSaved: () -> Unit,
   onLogout: () -> Unit,
   onStartOffline: () -> Unit,
+  onStartElevatorHub: () -> Unit = {},
   onStartQuickMatch: () -> Unit,
   onCreateRoom: () -> Unit,
   onJoinRoom: (String) -> Unit,
 ) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
+  var googleErrorBanner by remember { mutableStateOf<String?>(null) }
+
+  val runWithOnlineAuthCheck: (() -> Unit) -> Unit = { action ->
+    if (!onlineUseFirebase || isGoogleSignedIn) {
+      googleErrorBanner = null
+      action()
+    } else {
+      googleErrorBanner = null
+      GoogleAuthHelper.onGoogleSignInClicked(
+        context = context,
+        credentialManager = credentialManager,
+        onAuthSuccess = {
+          onGoogleSignInSuccess()
+          action()
+        },
+        onAuthError = { msg -> googleErrorBanner = msg },
+        scope = scope,
+      )
+    }
+  }
+
   var roomCodeInput by remember { mutableStateOf("") }
   var showGuideDialog by remember { mutableStateOf(false) }
   var showSettingsDialog by remember { mutableStateOf(false) }
@@ -291,7 +337,7 @@ fun LobbyScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                if (settings.activeUsername != null) {
+                if (isGoogleSignedIn || settings.activeUsername != null) {
                   Surface(
                     color = BunkerSteel.copy(alpha = 0.9f),
                     shape = RoundedCornerShape(10.dp),
@@ -311,12 +357,14 @@ fun LobbyScreen(
                       Spacer(Modifier.width(8.dp))
                       Column(modifier = Modifier.weight(1f)) {
                         Text(
-                          text = "HESAP",
+                          text = if (isGoogleSignedIn) "GOOGLE HESABI" else "HESAP",
                           style = MaterialTheme.typography.labelSmall,
                           color = TelemetryMuted,
                         )
                         Text(
-                          text = settings.activeUsername,
+                          text =
+                            if (isGoogleSignedIn) (googleUserName?.ifBlank { null } ?: settings.playerName)
+                            else (settings.activeUsername ?: settings.playerName),
                           style = MaterialTheme.typography.titleSmall,
                           fontWeight = FontWeight.Bold,
                           color = PhosphorGreen,
@@ -407,10 +455,54 @@ fun LobbyScreen(
               }
             }
 
+            val isPerfActive =
+              settings.performanceMode || settings.graphics.preset == GraphicsQualityPreset.PERFORMANCE
             Column(
               modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+              Surface(
+                onClick = { onPerformanceModeChange(!isPerfActive) },
+                color = if (isPerfActive) PhosphorGreen.copy(alpha = 0.16f) else BunkerSteel.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (isPerfActive) PhosphorGreen else BunkerBorder),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("lobby_performance_mode_button"),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.Speed,
+                      contentDescription = null,
+                      tint = if (isPerfActive) PhosphorGreen else BioAmber,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                      text = if (isPerfActive) "PERFORMANS MODU: AÇIK" else "Performans Modu (Düşük Cihaz)",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (isPerfActive) PhosphorGreen else MaterialTheme.colorScheme.onSurface,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                  Text(
+                    text = if (isPerfActive) "AKTİF" else "KAPALI",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPerfActive) PhosphorGreen else TelemetryMuted,
+                  )
+                }
+              }
+
+              AbsurdModeToggleCard(
+                enabled = settings.absurdMode,
+                onToggle = { onAbsurdModeChange(!settings.absurdMode) },
+              )
+
               OutlinedButton(
                 onClick = { showAchievementsDialog = true },
                 border = BorderStroke(1.dp, BioAmber.copy(alpha = 0.65f)),
@@ -476,6 +568,11 @@ fun LobbyScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
+            DifficultySelectorCard(
+              difficulty = settings.difficulty,
+              onSelectDifficulty = onDifficultyChange,
+            )
+
             settings.savedRun?.let { saved ->
               SavedRunCard(
                 saved = saved,
@@ -497,30 +594,66 @@ fun LobbyScreen(
               onClick = onStartOffline,
             )
 
+            OnlineTransportToggleCard(
+              onlineUseFirebase = onlineUseFirebase,
+              isGoogleSignedIn = isGoogleSignedIn,
+              errorMessage = googleErrorBanner,
+              onSelectMode = onToggleOnlineUseFirebase,
+              onGoogleSignInClick = {
+                googleErrorBanner = null
+                GoogleAuthHelper.onGoogleSignInClicked(
+                  context = context,
+                  credentialManager = credentialManager,
+                  onAuthSuccess = onGoogleSignInSuccess,
+                  onAuthError = { msg -> googleErrorBanner = msg },
+                  scope = scope,
+                )
+              },
+            )
+
+            ModeActionCard(
+              title = "ASANSÖR İSTASYONU (DOORS HUB)",
+              subtitle =
+                if (onlineUseFirebase)
+                  "3D lobide dolaş, 2–15 kişilik asansörlere bin ve sunucusuz eşleş."
+                else "Aynı Wi-Fi / Hotspot ağında 3D asansör lobisine gir.",
+              badge = if (onlineUseFirebase) "2–15 KİŞİ • HUB" else "P2P • HUB",
+              accentColor = Color(0xFF00E5FF),
+              icon = Icons.Default.GroupAdd,
+              testTag = "elevator_hub_button",
+              onClick = { runWithOnlineAuthCheck(onStartElevatorHub) },
+            )
+
             ModeActionCard(
               title = "RASTGELE EŞLEŞME (HIZLI OYUN)",
-              subtitle = "Açık P2P kanallarını tarar; bulursa katılır, bulamazsa geçici Host olur.",
-              badge = "SUNUCUSUZ P2P",
+              subtitle =
+                if (onlineUseFirebase)
+                  "İnternet üzerinden açık odaları bulur; yoksa herkese açık oda kurar."
+                else "Aynı Wi-Fi / Hotspot ağındaki açık odaları tarar.",
+              badge = if (onlineUseFirebase) "İNTERNET" else "YEREL P2P",
               accentColor = BioAmber,
-              icon = Icons.Default.Public,
+              icon = if (onlineUseFirebase) Icons.Default.Public else Icons.Default.Wifi,
               testTag = "quick_match_button",
-              onClick = onStartQuickMatch,
+              onClick = { runWithOnlineAuthCheck(onStartQuickMatch) },
             )
 
             ModeActionCard(
               title = "ARKADAŞLARLA ODA KUR (HOST)",
-              subtitle = "4 haneli kod üretir. Maç boyunca telefonun geçici sunucu olur.",
-              badge = "4 HANELİ KOD",
+              subtitle =
+                if (onlineUseFirebase)
+                  "4 haneli kod üretir. Uzaktaki arkadaşların internetten katılır."
+                else "4 haneli kod üretir. Aynı ağdaki arkadaşlara geçici Host olur.",
+              badge = if (onlineUseFirebase) "İNTERNET KODU" else "4 HANELİ KOD",
               accentColor = PhosphorGreen,
               icon = Icons.Default.AddCircleOutline,
               testTag = "create_room_button",
-              onClick = onCreateRoom,
+              onClick = { runWithOnlineAuthCheck(onCreateRoom) },
             )
 
             JoinCodeCard(
               roomCodeInput = roomCodeInput,
               onCodeChange = { roomCodeInput = it },
-              onJoinRoom = onJoinRoom,
+              onJoinRoom = { code -> runWithOnlineAuthCheck { onJoinRoom(code) } },
             )
           }
         }
@@ -534,6 +667,10 @@ fun LobbyScreen(
             text = "FREKANS-0: YANKI",
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+          )
+          DifficultySelectorCard(
+            difficulty = settings.difficulty,
+            onSelectDifficulty = onDifficultyChange,
           )
           settings.savedRun?.let { saved ->
             SavedRunCard(
@@ -551,28 +688,82 @@ fun LobbyScreen(
             testTag = "offline_solo_button",
             onClick = onStartOffline,
           )
+          OnlineTransportToggleCard(
+            onlineUseFirebase = onlineUseFirebase,
+            isGoogleSignedIn = isGoogleSignedIn,
+            errorMessage = googleErrorBanner,
+            onSelectMode = onToggleOnlineUseFirebase,
+            onGoogleSignInClick = {
+              googleErrorBanner = null
+              GoogleAuthHelper.onGoogleSignInClicked(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = onGoogleSignInSuccess,
+                onAuthError = { msg -> googleErrorBanner = msg },
+                scope = scope,
+              )
+            },
+          )
+          ModeActionCard(
+            title = "ASANSÖR İSTASYONU (DOORS HUB)",
+            subtitle = if (onlineUseFirebase) "3D lobide 2–15 kişilik asansörlere bin." else "Yerel 3D asansör lobisine gir.",
+            badge = "2–15 KİŞİ • HUB",
+            accentColor = Color(0xFF00E5FF),
+            icon = Icons.Default.GroupAdd,
+            testTag = "elevator_hub_button",
+            onClick = { runWithOnlineAuthCheck(onStartElevatorHub) },
+          )
           ModeActionCard(
             title = "RASTGELE EŞLEŞME",
-            subtitle = "Sunucusuz açık P2P havuzu.",
-            badge = "P2P",
+            subtitle = if (onlineUseFirebase) "İnternet açık eşleşme havuzu." else "Yerel Wi-Fi P2P havuzu.",
+            badge = if (onlineUseFirebase) "İNTERNET" else "P2P",
             accentColor = BioAmber,
-            icon = Icons.Default.Public,
+            icon = if (onlineUseFirebase) Icons.Default.Public else Icons.Default.Wifi,
             testTag = "quick_match_button",
-            onClick = onStartQuickMatch,
+            onClick = { runWithOnlineAuthCheck(onStartQuickMatch) },
           )
           ModeActionCard(
             title = "ODA KUR (HOST)",
-            subtitle = "4 haneli arkadaş odası aç.",
+            subtitle = if (onlineUseFirebase) "4 haneli çevrimiçi oda aç." else "4 haneli yerel ağ odası aç.",
             badge = "HOST",
             accentColor = PhosphorGreen,
             icon = Icons.Default.AddCircleOutline,
             testTag = "create_room_button",
-            onClick = onCreateRoom,
+            onClick = { runWithOnlineAuthCheck(onCreateRoom) },
           )
           JoinCodeCard(
             roomCodeInput = roomCodeInput,
             onCodeChange = { roomCodeInput = it },
-            onJoinRoom = onJoinRoom,
+            onJoinRoom = { code -> runWithOnlineAuthCheck { onJoinRoom(code) } },
+          )
+          val isPerfPortrait =
+            settings.performanceMode || settings.graphics.preset == GraphicsQualityPreset.PERFORMANCE
+          Surface(
+            onClick = { onPerformanceModeChange(!isPerfPortrait) },
+            color = if (isPerfPortrait) PhosphorGreen.copy(alpha = 0.16f) else BunkerSteel.copy(alpha = 0.9f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, if (isPerfPortrait) PhosphorGreen else BunkerBorder),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Speed, contentDescription = null, tint = if (isPerfPortrait) PhosphorGreen else BioAmber, modifier = Modifier.size(18.dp))
+                Text(
+                  text = if (isPerfPortrait) "PERFORMANS MODU: AÇIK" else "Performans Modu (Düşük Cihaz)",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (isPerfPortrait) PhosphorGreen else MaterialTheme.colorScheme.onSurface,
+                )
+              }
+              Text(if (isPerfPortrait) "AKTİF" else "KAPALI", style = MaterialTheme.typography.labelSmall, color = if (isPerfPortrait) PhosphorGreen else TelemetryMuted)
+            }
+          }
+          AbsurdModeToggleCard(
+            enabled = settings.absurdMode,
+            onToggle = { onAbsurdModeChange(!settings.absurdMode) },
           )
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -683,6 +874,12 @@ fun LobbyScreen(
       onSensitivityChange = onSensitivityChange,
       onMicDefaultChange = onMicDefaultChange,
       onOrientationModeChange = onOrientationModeChange,
+      onPerformanceModeChange = onPerformanceModeChange,
+      onAudioModeChange = onAudioModeChange,
+      onMasterVolumeChange = onMasterVolumeChange,
+      onVibrationChange = onVibrationChange,
+      onVibrationIntensityChange = onVibrationIntensityChange,
+      onDifficultyChange = onDifficultyChange,
       onSelectGraphicsPreset = onSelectGraphicsPreset,
       onUpdateGraphics = onUpdateGraphics,
       onDismiss = { showSettingsDialog = false },
@@ -880,3 +1077,274 @@ private fun SavedRunCard(
     }
   }
 }
+
+@Composable
+private fun DifficultySelectorCard(
+  difficulty: GameDifficulty,
+  onSelectDifficulty: (GameDifficulty) -> Unit,
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = BunkerSteel.copy(alpha = 0.92f)),
+    border = BorderStroke(1.dp, BunkerBorder),
+    shape = RoundedCornerShape(12.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "ZORLUK SEVİYESİ",
+          style = MaterialTheme.typography.labelMedium,
+          color = TelemetryMuted,
+        )
+        Text(
+          text = difficulty.subtitle,
+          style = MaterialTheme.typography.labelSmall,
+          color = if (difficulty == GameDifficulty.NIGHTMARE) AlarmCrimson else PhosphorGreen,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(start = 8.dp),
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        GameDifficulty.entries.forEach { diff ->
+          val selected = difficulty == diff
+          val accent =
+            when (diff) {
+              GameDifficulty.EASY -> PhosphorGreen
+              GameDifficulty.NORMAL -> BioAmber
+              GameDifficulty.HARD -> Color(0xFFFF7043)
+              GameDifficulty.NIGHTMARE -> AlarmCrimson
+            }
+          Surface(
+            onClick = { onSelectDifficulty(diff) },
+            color = if (selected) accent.copy(alpha = 0.22f) else ObsidianBunker,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, if (selected) accent else BunkerBorder),
+            modifier = Modifier.weight(1f).height(48.dp).testTag("difficulty_${diff.name.lowercase()}"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = diff.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun OnlineTransportToggleCard(
+  onlineUseFirebase: Boolean,
+  isGoogleSignedIn: Boolean,
+  errorMessage: String?,
+  onSelectMode: (Boolean) -> Unit,
+  onGoogleSignInClick: () -> Unit,
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = BunkerSteel.copy(alpha = 0.92f)),
+    border = BorderStroke(1.dp, if (onlineUseFirebase) BioAmber.copy(alpha = 0.55f) else BunkerBorder),
+    shape = RoundedCornerShape(12.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "ÇOK OYUNCULU AĞ MODU",
+          style = MaterialTheme.typography.labelMedium,
+          color = TelemetryMuted,
+        )
+        Text(
+          text = if (onlineUseFirebase) "İNTERNET (STUN P2P + SES)" else "AYNI WI-FI / HOTSPOT",
+          style = MaterialTheme.typography.labelSmall,
+          color = if (onlineUseFirebase) BioAmber else PhosphorGreen,
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Surface(
+          onClick = { onSelectMode(true) },
+          color = if (onlineUseFirebase) BioAmber.copy(alpha = 0.22f) else ObsidianBunker,
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, if (onlineUseFirebase) BioAmber else BunkerBorder),
+          modifier = Modifier.weight(1f).height(48.dp).testTag("transport_internet_button"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.Public,
+              contentDescription = null,
+              tint = if (onlineUseFirebase) BioAmber else TelemetryMuted,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = "İNTERNET",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = if (onlineUseFirebase) BioAmber else MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+            )
+          }
+        }
+        Surface(
+          onClick = { onSelectMode(false) },
+          color = if (!onlineUseFirebase) PhosphorGreen.copy(alpha = 0.20f) else ObsidianBunker,
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, if (!onlineUseFirebase) PhosphorGreen else BunkerBorder),
+          modifier = Modifier.weight(1f).height(48.dp).testTag("transport_lan_button"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.Wifi,
+              contentDescription = null,
+              tint = if (!onlineUseFirebase) PhosphorGreen else TelemetryMuted,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = "YEREL WI-FI",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = if (!onlineUseFirebase) PhosphorGreen else MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+      if (onlineUseFirebase && !isGoogleSignedIn) {
+        OutlinedButton(
+          onClick = onGoogleSignInClick,
+          border = BorderStroke(1.dp, PhosphorGreen.copy(alpha = 0.7f)),
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("lobby_google_signin_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Public,
+            contentDescription = null,
+            tint = PhosphorGreen,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = "İnternet Eşleşmesi İçin Google ile Giriş Yap",
+            style = MaterialTheme.typography.labelMedium,
+            color = PhosphorGreen,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+      if (!errorMessage.isNullOrBlank()) {
+        Text(
+          text = errorMessage,
+          style = MaterialTheme.typography.bodySmall,
+          color = AlarmCrimson,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun AbsurdModeToggleCard(
+  enabled: Boolean,
+  onToggle: () -> Unit,
+) {
+  val chaosMagenta = Color(0xFFE040FB)
+  val chaosGold = Color(0xFFFFD600)
+  Surface(
+    onClick = onToggle,
+    color = if (enabled) chaosMagenta.copy(alpha = 0.20f) else BunkerSteel.copy(alpha = 0.90f),
+    shape = RoundedCornerShape(10.dp),
+    border = BorderStroke(
+      width = if (enabled) 1.5.dp else 1.dp,
+      color = if (enabled) chaosMagenta else BunkerBorder,
+    ),
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 56.dp)
+      .testTag("lobby_absurd_mode_button"),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 9.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = Modifier.weight(1f),
+      ) {
+        Icon(
+          imageVector = Icons.Default.AutoAwesome,
+          contentDescription = "Saçmalık Modu",
+          tint = if (enabled) chaosGold else chaosMagenta,
+          modifier = Modifier.size(20.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = if (enabled) "SAÇMALIK MODU: AÇIK 🤪" else "Saçmalık Modu (Opsiyonel Kaos)",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) chaosGold else MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "Sinem, Öcü, Kongre, Tung Tung Sahur, Kalemlik, Lirilì Larilà, Horor Böceği & Doktor, Diva, Lülülü, Uzun Parliament, LGS Mat Kitabı, SCP-096, SCP-001",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) Color.White.copy(alpha = 0.88f) else TelemetryMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+      Spacer(Modifier.width(8.dp))
+      Surface(
+        color = if (enabled) chaosMagenta else ObsidianBunker,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, if (enabled) chaosGold else BunkerBorder),
+      ) {
+        Text(
+          text = if (enabled) "AÇIK" else "KAPALI",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+          color = if (enabled) Color.White else TelemetryMuted,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+      }
+    }
+  }
+}
+

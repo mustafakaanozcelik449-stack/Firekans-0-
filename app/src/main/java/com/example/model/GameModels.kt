@@ -5,6 +5,7 @@ enum class GameMode {
   QUICK_MATCH,
   CREATE_ROOM,
   JOIN_ROOM,
+  ELEVATOR_HUB,
 }
 
 enum class RoomRole {
@@ -73,6 +74,7 @@ sealed interface ScreenState {
     val isConnected: Boolean,
     val players: List<PlayerSummary>,
     val telemetry: GameTelemetry,
+    val maxPlayers: Int = 4,
   ) : ScreenState
 
   data class Result(val result: GameResultData) : ScreenState
@@ -90,7 +92,8 @@ enum class GraphicsQualityPreset(
   val label: String,
   val subtitle: String,
 ) {
-  LOW("DÜŞÜK", "Akıcı Performans • 720p Ölçek • Hafif Gölge"),
+  PERFORMANCE("PERFORMANS", "Düşük Cihaz & Çökme Önleyici • 0.55x • Gölgesiz • 30 FPS"),
+  LOW("DÜŞÜK", "Akıcı Performans • 0.75x Ölçek • Hafif Gölge"),
   MEDIUM("ORTA", "Dengeli • Doğal Çözünürlük • Standart Efektler"),
   HIGH("YÜKSEK", "FHD+ Keskinlik • 2K Gölge • HDR Bloom"),
   ULTRA("ULTRA", "Üst Düzey PBR • 2048px Gölge • Tam Yansıma"),
@@ -99,27 +102,56 @@ enum class GraphicsQualityPreset(
 
   companion object {
     fun fromName(raw: String?): GraphicsQualityPreset =
-      entries.firstOrNull { it.name == raw } ?: ULTRA
+      entries.firstOrNull { it.name == raw } ?: MEDIUM
+  }
+}
+
+enum class AudioQualityMode(
+  val label: String,
+  val subtitle: String,
+) {
+  FULL("TAM", "Tüm 3D çevre yankıları, yüzey adımları ve gerilim sesleri"),
+  LIGHT("HAFİF", "Düşük CPU — yalnız kritik uyarılar ve temel sesler"),
+  MUTE("SESSİZ", "Tüm ses efektleri ve müzik kapalı");
+
+  companion object {
+    fun fromName(raw: String?): AudioQualityMode =
+      entries.firstOrNull { it.name == raw } ?: FULL
   }
 }
 
 data class GraphicsSettings(
-  val preset: GraphicsQualityPreset = GraphicsQualityPreset.ULTRA,
-  val resolutionScale: Float = 1.35f,
-  val shadowResolution: Int = 2048,
-  val anisotropy: Int = 16,
+  val preset: GraphicsQualityPreset = GraphicsQualityPreset.MEDIUM,
+  val resolutionScale: Float = 1.0f,
+  val shadowResolution: Int = 1024,
+  val anisotropy: Int = 4,
   val bloomEnabled: Boolean = true,
   val volumetricBeamEnabled: Boolean = true,
   val reflectionsEnabled: Boolean = true,
-  val sharpenAndChromaticEnabled: Boolean = true,
+  val sharpenAndChromaticEnabled: Boolean = false,
   val filmGrainEnabled: Boolean = true,
-  val exposure: Float = 1.32f,
+  val exposure: Float = 1.28f,
   val maxFps: Int = 60,
   val showFpsCounter: Boolean = true,
 ) {
   companion object {
     fun forPreset(preset: GraphicsQualityPreset, showFps: Boolean = true): GraphicsSettings =
       when (preset) {
+        GraphicsQualityPreset.PERFORMANCE ->
+          GraphicsSettings(
+            preset = preset,
+            resolutionScale = 0.55f,
+            shadowResolution = 0,
+            anisotropy = 1,
+            bloomEnabled = false,
+            volumetricBeamEnabled = false,
+            reflectionsEnabled = false,
+            sharpenAndChromaticEnabled = false,
+            filmGrainEnabled = false,
+            exposure = 1.24f,
+            maxFps = 30,
+            showFpsCounter = showFps,
+          )
         GraphicsQualityPreset.LOW ->
           GraphicsSettings(
             preset = preset,
@@ -215,6 +247,21 @@ enum class OrientationFixMode(
   }
 }
 
+enum class GameDifficulty(
+  val label: String,
+  val subtitle: String,
+) {
+  EASY("KOLAY", "Yavaş yaratıklar • Düşük hasar • Uzun fener pili ve hızlı nefes"),
+  NORMAL("NORMAL", "Dengeli gerilim • Standart yapay zekâ, hız ve hasar"),
+  HARD("ZOR", "Hızlı avcılar • Keskin duyular • Yüksek hasar"),
+  NIGHTMARE("KÂBUS", "Ölümcül hız • Tek yakalanışta infaz • Acımasız karanlık");
+
+  companion object {
+    fun fromName(raw: String?): GameDifficulty =
+      entries.firstOrNull { it.name == raw } ?: NORMAL
+  }
+}
+
 data class UserSettings(
   val authLoaded: Boolean = false,
   val activeUsername: String? = null,
@@ -222,6 +269,12 @@ data class UserSettings(
   val playerName: String = "Operatör-1",
   val lookSensitivity: Float = 1.0f,
   val micEnabled: Boolean = true,
+  val performanceMode: Boolean = false,
+  val audioMode: AudioQualityMode = AudioQualityMode.FULL,
+  val masterVolume: Float = 1.0f,
+  val vibrationEnabled: Boolean = true,
+  val vibrationIntensity: Float = 1.0f,
+  val difficulty: GameDifficulty = GameDifficulty.NORMAL,
   val bestEscapeSeconds: Int = 0,
   val escapeCount: Int = 0,
   val savedRunJson: String? = null,
@@ -230,4 +283,5 @@ data class UserSettings(
   val orientationMode: OrientationFixMode = OrientationFixMode.AUTO,
   val achievementStats: Map<String, Long> = emptyMap(),
   val unlockedAchievements: Map<String, Long> = emptyMap(),
+  val absurdMode: Boolean = false,
 )

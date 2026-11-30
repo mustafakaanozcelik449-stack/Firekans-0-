@@ -5,6 +5,9 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AuthResult
 import com.example.data.SettingsRepository
+import com.example.gles.audio.NativeHapticEngine
+import com.example.gles.engine.NativeGameEngine
+import com.example.gles.engine.NativeSessionConfig
 import com.example.model.GameMode
 import com.example.model.GamePhase
 import com.example.model.RoomRole
@@ -15,6 +18,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import com.example.gles.world.StationMap
+import com.example.gles.world.StationWorldState
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,36 +32,21 @@ import org.robolectric.annotation.Config
 class ExampleRobolectricTest {
 
   @Test
-  fun `app name and offline threejs webjar assets are bundled`() {
+  fun `app name and pure native station world initialize cleanly`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertEquals("Frekans-0", appName)
 
-    val threeText =
-      context.assets.open("game/vendor/three.module.js").bufferedReader().use { it.readText() }
-    assertTrue("three.module.js should be non-empty", threeText.length > 100_000)
-    assertTrue(
-      "three.module.js 0.167.1 should be self-contained",
-      !threeText.contains("./three.core.js"),
-    )
+    val world = StationWorldState(seed = 424242)
+    assertTrue("World should spawn fuses", world.fuseItems.isNotEmpty())
+    assertTrue("World should spawn doors", world.doors.isNotEmpty())
+    assertTrue("World should spawn NPCs", world.npcSpecs.isNotEmpty())
 
-    val gameAssets =
-      listOf(
-        "game/index.html",
-        "game/styles.css",
-        "game/js/main.js",
-        "game/js/map.js",
-        "game/js/monster.js",
-        "game/js/network.js",
-        "game/js/audio.js",
-        "game/js/textures.js",
-        "game/js/postfx.js",
-      )
-    gameAssets.forEach { path ->
-      context.assets.open(path).use { stream ->
-        assertTrue("Asset $path should be non-empty", stream.available() > 0)
-      }
-    }
+    val spawn = StationMap.gridToWorld(4f, 3.5f)
+    assertFalse(
+      "Starting safe zone should not collide with walls",
+      StationMap.checkCollision(spawn.x, spawn.z, 0.35f),
+    )
   }
 
   @Test
@@ -149,5 +140,129 @@ class ExampleRobolectricTest {
       assertTrue(goodLogin is AuthResult.Success)
       assertEquals("KaanTest", repo.settingsFlow.first().activeUsername)
       assertEquals("Morg", repo.settingsFlow.first().savedRun?.roomName)
+    }
+
+  @Test
+  fun `nativeGameEngine and hapticEngine start save and dispose cleanly without EGL context`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val haptics = NativeHapticEngine(context)
+    haptics.trigger("pickup")
+    haptics.trigger("taser_shock", 1.2f)
+    haptics.trigger("proximity_pulse", 0.3f)
+
+    val engine = NativeGameEngine(
+      context,
+      NativeSessionConfig(
+        mode = GameMode.OFFLINE,
+        playerName = "TestOp",
+        seed = 12345,
+      ),
+    )
+    engine.start()
+    assertTrue(engine.hudState.value.initialized)
+    engine.saveCheckpointNow()
+    engine.dispose()
+    engine.saveCheckpointNow()
+    engine.dispose()
+  }
+
+  @Test
+  fun `viewModel starts and leaves elevator hub session cleanly`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val vm = GameViewModel(app)
+    vm.startElevatorHub()
+    val hub = vm.screenState.value as ScreenState.SessionActive
+    assertEquals(GameMode.ELEVATOR_HUB, hub.mode)
+    assertEquals(GamePhase.PLAYING, hub.phase)
+    assertNull(vm.engineError.value)
+    vm.leaveSession()
+    assertTrue(vm.screenState.value is ScreenState.Lobby)
+  }
+
+  @Test
+  fun `sacmalik modu spawns all 15 friend items, runs LGS quiz and throws kalemlik & math book`() =
+    runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val repo = SettingsRepository(context)
+      assertFalse(repo.settingsFlow.first().absurdMode)
+      repo.updateAbsurdMode(true)
+      assertTrue(repo.settingsFlow.first().absurdMode)
+
+      val chaos = com.example.gles.entities.AbsurdChaosSystem(
+        enabled = true,
+        isHub = false,
+        seed = 4242,
+      )
+      assertEquals(
+        com.example.gles.entities.ChaosActorKind.entries.size,
+        chaos.actors.size,
+      )
+      assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.KONGRE_KURSUSU })
+      assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.KALEMLIK })
+      assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.UZUN_PARLAMENT })
+      assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.LGS_MAT_KITABI })
+
+      var freezeCalls = 0
+      var healHp = 0f
+      val sink = object : com.example.gles.entities.ChaosEffectSink {
+        override fun onChaosBanner(text: String, durationSec: Float) {}
+        override fun onChaosSubtitle(speaker: String, text: String, accentHex: Int, durationSec: Float) {}
+        override fun onChaosSound(tag: String, wx: Float?, wz: Float?) {}
+        override fun onChaosHeal(hpDelta: Float, sanityDelta: Float, fullStamina: Boolean) {
+          healHp += hpDelta
+        }
+        override fun onChaosFreezeMonsters(durationSec: Float) {
+          freezeCalls++
+        }
+        override fun onChaosShockwave(wx: Float, wz: Float, colorHex: Int) {}
+        override fun onChaosHitPlayer(attackerName: String, damage: Float) {}
+      }
+
+      val lgsProp = chaos.props.first { it.kind == com.example.gles.entities.ChaosPropKind.LGS_MAT_KITABI }
+      assertTrue(chaos.handleInteract("CHAOS_PROP:LGS_MAT_KITABI", lgsProp.id, sink))
+      val quiz = chaos.activeQuiz
+      assertNotNull(quiz)
+      assertTrue(quiz!!.active)
+      assertEquals(2, chaos.mathBookCount)
+
+      chaos.answerQuiz(quiz.correctIndex, sink)
+      assertNull(chaos.activeQuiz)
+      assertEquals(35f, healHp)
+      assertEquals(3, chaos.kalemlikCount)
+
+      assertTrue(chaos.throwKalemlik(0f, 0f, sink))
+      assertEquals(2, chaos.kalemlikCount)
+      assertTrue(chaos.throwMathBook(0f, 0f, sink))
+      assertEquals(1, chaos.mathBookCount)
+      assertEquals(2, freezeCalls)
+
+      val engineAbsurd = NativeGameEngine(
+        context,
+        NativeSessionConfig(
+          mode = GameMode.OFFLINE,
+          playerName = "KaosOp",
+          seed = 999,
+          absurdMode = true,
+        ),
+      )
+      engineAbsurd.start()
+      assertTrue(engineAbsurd.hudState.value.absurdMode)
+      assertEquals(2, engineAbsurd.hudState.value.kalemlikCount)
+      assertEquals(1, engineAbsurd.hudState.value.mathBookCount)
+      engineAbsurd.dispose()
+
+      val engineNormal = NativeGameEngine(
+        context,
+        NativeSessionConfig(
+          mode = GameMode.OFFLINE,
+          playerName = "NormalOp",
+          seed = 999,
+          absurdMode = false,
+        ),
+      )
+      engineNormal.start()
+      assertFalse(engineNormal.hudState.value.absurdMode)
+      assertEquals(0, engineNormal.hudState.value.kalemlikCount)
+      engineNormal.dispose()
     }
 }

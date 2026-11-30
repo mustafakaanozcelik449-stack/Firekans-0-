@@ -1,5 +1,4 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-import java.util.zip.ZipFile
 
 plugins {
   alias(libs.plugins.android.application)
@@ -71,48 +70,6 @@ android {
   }
 }
 
-val threeJsBundle: Configuration by
-  configurations.creating {
-    isCanBeConsumed = false
-    isCanBeResolved = true
-  }
-
-abstract class ExtractThreeJsTask : DefaultTask() {
-  @get:InputFiles abstract val jarFiles: ConfigurableFileCollection
-  @get:OutputDirectory abstract val outputDir: DirectoryProperty
-
-  @TaskAction
-  fun extract() {
-    val outFile = outputDir.get().file("game/vendor/three.module.js").asFile
-    outFile.parentFile.mkdirs()
-    jarFiles.files.forEach { jar ->
-      ZipFile(jar).use { zip ->
-        val entry =
-          zip.entries().asSequence().firstOrNull {
-            it.name.endsWith("/build/three.module.js")
-          }
-        if (entry != null) {
-          zip.getInputStream(entry).use { input -> outFile.outputStream().use { input.copyTo(it) } }
-        }
-      }
-    }
-  }
-}
-
-val extractThreeJs by
-  tasks.registering(ExtractThreeJsTask::class) {
-    jarFiles.from(threeJsBundle)
-    outputDir.set(layout.buildDirectory.dir("generated/assets/three"))
-  }
-
-androidComponents {
-  onVariants { variant ->
-    variant.sources.assets?.addGeneratedSourceDirectory(
-      extractThreeJs,
-      ExtractThreeJsTask::outputDir,
-    )
-  }
-}
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
@@ -127,9 +84,8 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
-  threeJsBundle("org.webjars.npm:three:0.167.1")
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
+  implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   // implementation(libs.androidx.camera.camera2)
@@ -153,15 +109,11 @@ dependencies {
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
-  // implementation(libs.firebase.firestore)
-
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
+  implementation(libs.firebase.firestore)
+  implementation(libs.firebase.auth)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)

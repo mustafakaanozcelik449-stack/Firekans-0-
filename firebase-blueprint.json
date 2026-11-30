@@ -1,0 +1,386 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated operator profile scoped to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Online multiplayer match room hosted by a player phone for quick match or 4-digit private code.",
+      "type": "object",
+      "properties": {
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host."
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "4-digit room identifier code."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["QUICK_MATCH", "CREATE_ROOM", "ELEVATOR_BOARD"],
+          "description": "Room creation mode."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["WAITING_LOBBY", "PLAYING", "GAME_OVER"],
+          "description": "Current match phase."
+        },
+        "publicRoom": {
+          "type": "boolean",
+          "description": "Whether discoverable via online quick match."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Deterministic station map seed."
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["EASY", "NORMAL", "HARD", "NIGHTMARE"],
+          "description": "Match difficulty preset."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1..15) of joined player Firebase UIDs."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current number of joined players (1..15)."
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Maximum players allowed in the room (2..15)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "hostUid",
+        "roomCode",
+        "mode",
+        "phase",
+        "publicRoom",
+        "seed",
+        "difficulty",
+        "memberUids",
+        "playerCount",
+        "maxPlayers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayerState": {
+      "title": "RoomPlayerState",
+      "description": "Real-time player transform and status inside an online room.",
+      "type": "object",
+      "properties": {
+        "playerUid": {
+          "type": "string",
+          "description": "Player Firebase Auth UID."
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Parent room document ID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Operator display name."
+        },
+        "hostRole": {
+          "type": "boolean",
+          "description": "True if this player is the room host."
+        },
+        "x": {
+          "type": "number",
+          "description": "World X coordinate."
+        },
+        "z": {
+          "type": "number",
+          "description": "World Z coordinate."
+        },
+        "yaw": {
+          "type": "number",
+          "description": "View yaw in radians."
+        },
+        "crouching": {
+          "type": "boolean",
+          "description": "Whether crouching."
+        },
+        "flashlightOn": {
+          "type": "boolean",
+          "description": "Whether flashlight is active."
+        },
+        "uvMode": {
+          "type": "boolean",
+          "description": "Whether UV mode is active."
+        },
+        "alive": {
+          "type": "boolean",
+          "description": "Whether player is alive."
+        },
+        "hiding": {
+          "type": "boolean",
+          "description": "Whether hiding in locker."
+        },
+        "sprinting": {
+          "type": "boolean",
+          "description": "Whether sprinting."
+        },
+        "sanity": {
+          "type": "integer",
+          "description": "Player sanity percentage (0..100)."
+        },
+        "stunIp": {
+          "type": "string",
+          "description": "Optional public IP discovered via Google STUN."
+        },
+        "stunPort": {
+          "type": "integer",
+          "description": "Optional public UDP port discovered via Google STUN."
+        },
+        "lanIp": {
+          "type": "string",
+          "description": "Optional local IPv4 address for same-network P2P."
+        },
+        "lanPort": {
+          "type": "integer",
+          "description": "Optional local UDP port."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when player state was synced."
+        }
+      },
+      "required": [
+        "playerUid",
+        "roomId",
+        "name",
+        "hostRole",
+        "x",
+        "z",
+        "yaw",
+        "crouching",
+        "flashlightOn",
+        "uvMode",
+        "alive",
+        "hiding",
+        "sprinting",
+        "sanity",
+        "updatedAt"
+      ]
+    },
+    "WorldSyncState": {
+      "title": "WorldSyncState",
+      "description": "Authoritative host world snapshot (monsters, doors, fuses, airlock).",
+      "type": "object",
+      "properties": {
+        "hostUid": {
+          "type": "string",
+          "description": "Host Firebase Auth UID."
+        },
+        "fusesInstalled": {
+          "type": "integer",
+          "description": "Number of fuses installed (0..3)."
+        },
+        "serverBooted": {
+          "type": "boolean",
+          "description": "Whether server rack has been booted."
+        },
+        "airlockOpen": {
+          "type": "boolean",
+          "description": "Whether evacuation airlock is open."
+        },
+        "openDoors": {
+          "type": "array",
+          "description": "List of open door IDs."
+        },
+        "unlockedDoors": {
+          "type": "array",
+          "description": "List of unlocked door IDs."
+        },
+        "monsters": {
+          "type": "array",
+          "description": "List of monster state maps {name, x, z, yaw, state}."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of snapshot."
+        }
+      },
+      "required": [
+        "hostUid",
+        "fusesInstalled",
+        "serverBooted",
+        "airlockOpen",
+        "openDoors",
+        "unlockedDoors",
+        "monsters",
+        "updatedAt"
+      ]
+    },
+    "RoomAction": {
+      "title": "RoomAction",
+      "description": "Immutable multiplayer event or radio callout within a room.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the sender."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of sender."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Action event type identifier."
+        },
+        "value": {
+          "type": "string",
+          "description": "Action payload string."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Optional structured event coordinates/flags."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when action was emitted."
+        }
+      },
+      "required": ["senderUid", "senderName", "kind", "value", "createdAt"]
+    },
+    "ElevatorHub": {
+      "title": "ElevatorHub",
+      "description": "Shared 3D DOORS-style elevator station lobby shard.",
+      "type": "object",
+      "properties": {
+        "hubCode": {
+          "type": "string",
+          "description": "Short hub shard identifier."
+        },
+        "publicHub": {
+          "type": "boolean",
+          "description": "Whether open to public players."
+        },
+        "maxOccupants": {
+          "type": "integer",
+          "description": "Maximum concurrent occupants in this hub shard (up to 24)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["hubCode", "publicHub", "maxOccupants", "updatedAt"]
+    },
+    "HubOccupant": {
+      "title": "HubOccupant",
+      "description": "Player presence, 3D hub coordinates, STUN endpoint, and boarded elevator inside the hub.",
+      "type": "object",
+      "properties": {
+        "playerUid": { "type": "string" },
+        "hubId": { "type": "string" },
+        "name": { "type": "string" },
+        "x": { "type": "number" },
+        "z": { "type": "number" },
+        "yaw": { "type": "number" },
+        "elevatorId": { "type": "string" },
+        "stunIp": { "type": "string" },
+        "stunPort": { "type": "integer" },
+        "lanIp": { "type": "string" },
+        "lanPort": { "type": "integer" },
+        "heartbeatMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["playerUid", "hubId", "name", "x", "z", "yaw", "elevatorId", "heartbeatMs", "updatedAt"]
+    },
+    "HubElevator": {
+      "title": "HubElevator",
+      "description": "Distributed per-elevator countdown and launch state inside a hub.",
+      "type": "object",
+      "properties": {
+        "elevId": { "type": "string" },
+        "hubId": { "type": "string" },
+        "capacity": { "type": "integer" },
+        "controllerUid": { "type": "string" },
+        "phase": { "type": "string", "enum": ["IDLE", "COUNTDOWN", "LAUNCHING"] },
+        "countdownEndsAtMs": { "type": "integer" },
+        "targetRoomCode": { "type": "string" },
+        "targetHostUid": { "type": "string" },
+        "targetSeed": { "type": "integer" },
+        "riderUids": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["elevId", "hubId", "capacity", "controllerUid", "phase", "countdownEndsAtMs", "targetRoomCode", "targetHostUid", "targetSeed", "riderUids", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private operator profile isolated per user."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/OnlineRoom" },
+      "description": "Online multiplayer rooms for quick match, private 4-digit codes, and elevator boarding."
+    },
+    "/rooms/{roomId}/players/{playerUid}": {
+      "schema": { "$ref": "#/entities/RoomPlayerState" },
+      "description": "Per-player synced state inside a multiplayer room."
+    },
+    "/rooms/{roomId}/sync/{syncId}": {
+      "schema": { "$ref": "#/entities/WorldSyncState" },
+      "description": "Host-authoritative world and monster state document inside a room."
+    },
+    "/rooms/{roomId}/actions/{actionId}": {
+      "schema": { "$ref": "#/entities/RoomAction" },
+      "description": "Append-only match events (pickups, doors, flares, taser, match end)."
+    },
+    "/hubs/{hubId}": {
+      "schema": { "$ref": "#/entities/ElevatorHub" },
+      "description": "Public 3D elevator station lobby shards."
+    },
+    "/hubs/{hubId}/occupants/{playerUid}": {
+      "schema": { "$ref": "#/entities/HubOccupant" },
+      "description": "Player positions and STUN endpoints inside an elevator hub."
+    },
+    "/hubs/{hubId}/elevators/{elevId}": {
+      "schema": { "$ref": "#/entities/HubElevator" },
+      "description": "Distributed per-elevator countdown and launch coordinates."
+    }
+  }
+}

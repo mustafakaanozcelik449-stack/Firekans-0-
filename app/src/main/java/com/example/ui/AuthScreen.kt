@@ -75,6 +75,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
+import com.example.data.GoogleAuthHelper
 import com.example.R
 import com.example.ui.theme.AlarmCrimson
 import com.example.ui.theme.BioAmber
@@ -83,6 +87,7 @@ import com.example.ui.theme.BunkerSteel
 import com.example.ui.theme.ObsidianBunker
 import com.example.ui.theme.PhosphorGreen
 import com.example.ui.theme.TelemetryMuted
+import androidx.compose.runtime.rememberCoroutineScope
 
 @Composable
 fun AuthScreen(
@@ -92,7 +97,14 @@ fun AuthScreen(
   onLogin: (String, String) -> Unit,
   onRegister: (String, String, String) -> Unit,
   onContinueAsGuest: () -> Unit,
+  onGoogleSignInSuccess: () -> Unit = {},
 ) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
+  var googleLoading by remember { mutableStateOf(false) }
+  var googleError by remember { mutableStateOf<String?>(null) }
+
   var isRegisterTab by remember { mutableStateOf(false) }
   var username by remember { mutableStateOf("") }
   var password by remember { mutableStateOf("") }
@@ -164,6 +176,56 @@ fun AuthScreen(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
+            Button(
+              onClick = {
+                googleError = null
+                onClearError()
+                googleLoading = true
+                GoogleAuthHelper.onGoogleSignInClicked(
+                  context = context,
+                  credentialManager = credentialManager,
+                  onAuthSuccess = {
+                    googleLoading = false
+                    onGoogleSignInSuccess()
+                  },
+                  onAuthError = { msg ->
+                    googleLoading = false
+                    googleError = msg
+                  },
+                  scope = scope,
+                  onAuthCancelled = { googleLoading = false },
+                )
+              },
+              enabled = !googleLoading && !authBusy,
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = PhosphorGreen,
+                  contentColor = ObsidianBunker,
+                ),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.fillMaxWidth().height(50.dp).testTag("google_sign_in_button"),
+            ) {
+              if (googleLoading) {
+                CircularProgressIndicator(
+                  color = ObsidianBunker,
+                  strokeWidth = 2.5.dp,
+                  modifier = Modifier.size(20.dp),
+                )
+              } else {
+                Icon(
+                  imageVector = Icons.Default.Public,
+                  contentDescription = null,
+                  modifier = Modifier.size(19.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  text = "GOOGLE İLE GİRİŞ YAP (İNTERNET EŞLEŞMESİ)",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+            }
+
             // Segmented Login / Register Switch
             Row(
               modifier =
@@ -289,7 +351,8 @@ fun AuthScreen(
               )
             }
 
-            authError?.let { msg ->
+            val visibleAuthError = googleError ?: authError
+            visibleAuthError?.let { msg ->
               Surface(
                 color = AlarmCrimson.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(8.dp),

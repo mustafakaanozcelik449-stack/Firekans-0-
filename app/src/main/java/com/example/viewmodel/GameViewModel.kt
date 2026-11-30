@@ -1,16 +1,17 @@
 package com.example.viewmodel
 
 import android.app.Application
-import android.content.Context
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AuthResult
 import com.example.data.SettingsRepository
+import com.example.gles.audio.NativeHapticEngine
+import com.example.gles.engine.NativeEngineCallbacks
+import com.example.gles.engine.NativeGameEngine
+import com.example.gles.engine.NativeSessionConfig
 import com.example.model.AchievementDef
+import com.example.model.AudioQualityMode
+import com.example.model.GameDifficulty
 import com.example.model.GameMode
 import com.example.model.GamePhase
 import com.example.model.GameResultData
@@ -22,6 +23,8 @@ import com.example.model.PlayerSummary
 import com.example.model.RoomRole
 import com.example.model.ScreenState
 import com.example.model.UserSettings
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -29,17 +32,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.random.Random
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
 
   private val settingsRepo = SettingsRepository(application)
+  private val lobbyHaptics = NativeHapticEngine(application)
 
   val settings: StateFlow<UserSettings> =
     settingsRepo.settingsFlow.stateIn(
@@ -50,6 +52,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _screenState = MutableStateFlow<ScreenState>(ScreenState.Lobby)
   val screenState: StateFlow<ScreenState> = _screenState.asStateFlow()
+
+  private val _activeEngine = MutableStateFlow<NativeGameEngine?>(null)
+  val activeEngine: StateFlow<NativeGameEngine?> = _activeEngine.asStateFlow()
 
   private val _hasMicPermission = MutableStateFlow(false)
   val hasMicPermission: StateFlow<Boolean> = _hasMicPermission.asStateFlow()
@@ -66,16 +71,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   private val _authBusy = MutableStateFlow(false)
   val authBusy: StateFlow<Boolean> = _authBusy.asStateFlow()
 
-  private val _jsCommandChannel = Channel<String>(Channel.BUFFERED)
-  val jsCommands = _jsCommandChannel.receiveAsFlow()
-
   private val _activeAchievementToast = MutableStateFlow<AchievementDef?>(null)
   val activeAchievementToast: StateFlow<AchievementDef?> = _activeAchievementToast.asStateFlow()
 
+  private val _onlineUseFirebase = MutableStateFlow(true)
+  val onlineUseFirebase: StateFlow<Boolean> = _onlineUseFirebase.asStateFlow()
+
   private val achievementToastChannel = Channel<AchievementDef>(Channel.UNLIMITED)
 
-  private var engineReady = false
-  private var pendingConfigJson: String? = null
   private var currentSessionResumed = false
   private var currentSessionVirtualLandscape = false
 
@@ -83,7 +86,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       for (ach in achievementToastChannel) {
         _activeAchievementToast.value = ach
-        triggerHaptic("pickup")
+        val cur = settings.value
+        lobbyHaptics.updateSettings(cur.vibrationEnabled, cur.vibrationIntensity, cur.performanceMode)
+        lobbyHaptics.trigger("pickup", 1.0f)
         delay(2600L)
         _activeAchievementToast.value = null
         delay(220L)
@@ -101,9 +106,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     _authError.value = null
     viewModelScope.launch {
       val result = withContext(Dispatchers.Default) { settingsRepo.login(username, password) }
-      if (result is AuthResult.Error) {
-        _authError.value = result.message
-      }
+      if (result is AuthResult.Error) _authError.value = result.message
       _authBusy.value = false
     }
   }
@@ -113,13 +116,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     _authBusy.value = true
     _authError.value = null
     viewModelScope.launch {
-      val result =
-        withContext(Dispatchers.Default) {
-          settingsRepo.register(username, password, confirmPassword)
-        }
-      if (result is AuthResult.Error) {
-        _authError.value = result.message
-      }
+      val result = withContext(Dispatchers.Default) { settingsRepo.register(username, password, confirmPassword) }
+      if (result is AuthResult.Error) _authError.value = result.message
       _authBusy.value = false
     }
   }
@@ -129,13 +127,31 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { settingsRepo.continueAsGuest() }
   }
 
+  fun setOnlineUseFirebase(useFirebase: Boolean) {
+    _onlineUseFirebase.value = useFirebase
+  }
+
+  fun syncGoogleAccount(displayName: String?) {
+    val cleanName = displayName?.trim()?.take(16).orEmpty()
+    viewModelScope.launch {
+      if (cleanName.isNotBlank() && settings.value.playerName == "Operatör-1") {
+        settingsRepo.updatePlayerName(cleanName)
+      }
+      if (settings.value.activeUsername == null && !settings.value.isGuest) {
+        settingsRepo.continueAsGuest()
+      }
+    }
+  }
+
   fun logout() {
     _authError.value = null
+    leaveSession()
     viewModelScope.launch { settingsRepo.logout() }
   }
 
   fun updateMicPermission(granted: Boolean) {
     _hasMicPermission.value = granted
+    _activeEngine.value?.setMicSettings(!_micMuted.value, granted)
   }
 
   fun updatePlayerName(name: String) {
@@ -145,9 +161,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   fun updateLookSensitivity(value: Float) {
     viewModelScope.launch {
       settingsRepo.updateLookSensitivity(value)
-      if (engineReady) {
-        _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.setSensitivity(${value});")
-      }
+      _activeEngine.value?.setSensitivity(value)
     }
   }
 
@@ -158,14 +172,79 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   fun updateOrientationMode(mode: OrientationFixMode) {
     viewModelScope.launch {
       settingsRepo.updateOrientationMode(mode)
-      if (engineReady) {
-        val quoted = JSONObject.quote(mode.name)
-        _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.setOrientationMode($quoted);")
+      _activeEngine.value?.setOrientationMode(mode)
+    }
+  }
+
+  fun updateAudioMode(mode: AudioQualityMode) {
+    viewModelScope.launch {
+      settingsRepo.updateAudioMode(mode)
+      val cur = settings.value
+      _activeEngine.value?.setAudioConfig(mode, cur.masterVolume, cur.performanceMode)
+    }
+  }
+
+  fun updateMasterVolume(volume: Float) {
+    val clamped = volume.coerceIn(0f, 1f)
+    viewModelScope.launch {
+      settingsRepo.updateMasterVolume(clamped)
+      val cur = settings.value
+      _activeEngine.value?.setAudioConfig(cur.audioMode, clamped, cur.performanceMode)
+    }
+  }
+
+  fun updateVibrationEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepo.updateVibrationEnabled(enabled)
+      val cur = settings.value
+      _activeEngine.value?.setHapticConfig(enabled, cur.vibrationIntensity, cur.performanceMode)
+    }
+  }
+
+  fun updateVibrationIntensity(intensity: Float) {
+    val clamped = intensity.coerceIn(0.25f, 1.5f)
+    viewModelScope.launch {
+      settingsRepo.updateVibrationIntensity(clamped)
+      val cur = settings.value
+      _activeEngine.value?.setHapticConfig(cur.vibrationEnabled, clamped, cur.performanceMode)
+    }
+  }
+
+  fun updateDifficulty(difficulty: GameDifficulty) {
+    viewModelScope.launch {
+      settingsRepo.updateDifficulty(difficulty)
+      _activeEngine.value?.setDifficulty(difficulty)
+    }
+  }
+
+  fun updateAbsurdMode(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepo.updateAbsurdMode(enabled)
+    }
+  }
+
+  fun togglePerformanceMode(enabled: Boolean) {
+    val showFps = settings.value.graphics.showFpsCounter
+    val targetPreset =
+      if (enabled) GraphicsQualityPreset.PERFORMANCE else GraphicsQualityPreset.MEDIUM
+    val targetGfx = GraphicsSettings.forPreset(targetPreset, showFps = showFps)
+    viewModelScope.launch {
+      settingsRepo.setPerformanceMode(enabled, targetGfx)
+      val audioMode = if (enabled) AudioQualityMode.LIGHT else AudioQualityMode.FULL
+      val vol = if (enabled) 0.55f else 1.0f
+      _activeEngine.value?.let { eng ->
+        eng.setGraphics(targetGfx, enabled)
+        eng.setAudioConfig(audioMode, vol, enabled)
+        eng.setHapticConfig(!enabled, settings.value.vibrationIntensity, enabled)
       }
     }
   }
 
   fun applyGraphicsPreset(preset: GraphicsQualityPreset) {
+    if (preset == GraphicsQualityPreset.PERFORMANCE) {
+      togglePerformanceMode(true)
+      return
+    }
     val currentShowFps = settings.value.graphics.showFpsCounter
     updateGraphicsSettings(GraphicsSettings.forPreset(preset, showFps = currentShowFps))
   }
@@ -173,28 +252,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   fun updateGraphicsSettings(graphics: GraphicsSettings) {
     viewModelScope.launch {
       settingsRepo.updateGraphicsSettings(graphics)
-      if (engineReady) {
-        val gfxJson = graphicsToJson(graphics).toString()
-        _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.setGraphics($gfxJson);")
+      val cur = settings.value
+      val perf = graphics.preset == GraphicsQualityPreset.PERFORMANCE
+      _activeEngine.value?.let { eng ->
+        eng.setGraphics(graphics, perf)
+        eng.setAudioConfig(cur.audioMode, cur.masterVolume, perf)
       }
     }
   }
-
-  private fun graphicsToJson(graphics: GraphicsSettings): JSONObject =
-    JSONObject().apply {
-      put("preset", graphics.preset.name)
-      put("resolutionScale", graphics.resolutionScale.toDouble())
-      put("shadowResolution", graphics.shadowResolution)
-      put("anisotropy", graphics.anisotropy)
-      put("bloomEnabled", graphics.bloomEnabled)
-      put("volumetricBeamEnabled", graphics.volumetricBeamEnabled)
-      put("reflectionsEnabled", graphics.reflectionsEnabled)
-      put("sharpenAndChromaticEnabled", graphics.sharpenAndChromaticEnabled)
-      put("filmGrainEnabled", graphics.filmGrainEnabled)
-      put("exposure", graphics.exposure.toDouble())
-      put("maxFps", graphics.maxFps)
-      put("showFpsCounter", graphics.showFpsCounter)
-    }
 
   fun startOfflineSolo() {
     launchSession(
@@ -224,54 +289,74 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun saveCurrentSoloGame() {
-    if (engineReady) {
-      _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.saveNow(false);")
-    }
+    _activeEngine.value?.saveCheckpointNow()
   }
 
   fun saveAndLeaveSession() {
     val cur = _screenState.value as? ScreenState.SessionActive
-    if (cur != null && cur.mode == GameMode.OFFLINE && cur.telemetry.alive && engineReady) {
-      _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.saveNow(true);")
-      viewModelScope.launch {
-        delay(180L)
-        leaveSession()
-      }
-    } else {
-      leaveSession()
+    if (cur != null && cur.mode == GameMode.OFFLINE && cur.telemetry.alive) {
+      _activeEngine.value?.saveCheckpointNow()
     }
+    leaveSession()
   }
 
   fun startQuickMatch() {
+    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
     launchSession(
       mode = GameMode.QUICK_MATCH,
       role = RoomRole.CLIENT,
       roomCode = "OTO",
       phase = GamePhase.WAITING_LOBBY,
-      initialMessage = "Açık P2P kanalları taranıyor (01-12)...",
+      initialMessage =
+        if (useFirebase) "İnternet üzerinden açık istasyon odası aranıyor..."
+        else "Yerel ağda açık istasyon odası taranıyor...",
+      useInternetFirebase = useFirebase,
     )
   }
 
   fun createPrivateRoom() {
+    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
     val code = Random.nextInt(1000, 10000).toString()
     launchSession(
       mode = GameMode.CREATE_ROOM,
       role = RoomRole.HOST,
       roomCode = code,
       phase = GamePhase.WAITING_LOBBY,
-      initialMessage = "Telefonunuz geçici Host olarak #$code odasını açıyor...",
+      initialMessage =
+        if (useFirebase) "Çevrimiçi Host (#$code) internet odası açılıyor..."
+        else "Telefonunuz yerel Host olarak #$code odasını açıyor...",
+      useInternetFirebase = useFirebase,
     )
   }
 
   fun joinPrivateRoom(rawCode: String) {
     val cleanCode = rawCode.filter { it.isDigit() }.take(4)
     if (cleanCode.length != 4) return
+    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
     launchSession(
       mode = GameMode.JOIN_ROOM,
       role = RoomRole.CLIENT,
       roomCode = cleanCode,
       phase = GamePhase.WAITING_LOBBY,
-      initialMessage = "#$cleanCode kodlu Host telefona bağlanılıyor...",
+      initialMessage =
+        if (useFirebase) "#$cleanCode kodlu çevrimiçi odaya bağlanılıyor..."
+        else "#$cleanCode kodlu Host telefona bağlanılıyor...",
+      useInternetFirebase = useFirebase,
+    )
+  }
+
+  fun startElevatorHub() {
+    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
+    launchSession(
+      mode = GameMode.ELEVATOR_HUB,
+      role = RoomRole.CLIENT,
+      roomCode = "HUB",
+      phase = GamePhase.PLAYING,
+      initialMessage =
+        if (useFirebase) "3D Asansör İstasyonu (DOORS Hub) internet ağına bağlanıyor..."
+        else "Yerel Wi-Fi / Hotspot 3D Asansör İstasyonuna bağlanıyor...",
+      useInternetFirebase = useFirebase,
+      maxPlayers = 15,
     )
   }
 
@@ -282,11 +367,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     phase: GamePhase,
     initialMessage: String,
     savedStateJson: String? = null,
+    useInternetFirebase: Boolean = false,
+    maxPlayers: Int = 4,
+    skipWaitingLobby: Boolean = false,
+    precreatedHostRoom: Boolean = false,
+    explicitSeed: Int? = null,
   ) {
+    _activeEngine.value?.dispose()
+    _activeEngine.value = null
     _engineError.value = null
+
     val currentSettings = settings.value
-    val micActive =
-      mode != GameMode.OFFLINE && _hasMicPermission.value && currentSettings.micEnabled
+    val micActive = mode != GameMode.OFFLINE && _hasMicPermission.value && currentSettings.micEnabled
     _micMuted.value = !micActive
     currentSessionResumed = !savedStateJson.isNullOrBlank()
 
@@ -326,45 +418,159 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         isConnected = mode == GameMode.OFFLINE,
         players = listOf(selfPlayer),
         telemetry = GameTelemetry(),
+        maxPlayers = maxPlayers,
       )
 
-    val config =
-      JSONObject().apply {
-        put("mode", mode.name)
-        put("roomCode", roomCode)
-        put("playerName", currentSettings.playerName)
-        put("sensitivity", currentSettings.lookSensitivity.toDouble())
-        put("micEnabled", micActive)
-        put("graphics", graphicsToJson(currentSettings.graphics))
-        put("orientationMode", currentSettings.orientationMode.name)
-        if (!savedStateJson.isNullOrBlank()) {
-          runCatching { put("savedState", JSONObject(savedStateJson)) }
+    val restoredSeed =
+      savedStateJson?.let { raw ->
+        runCatching { JSONObject(raw).optInt("seed", 0) }.getOrNull()?.takeIf { it > 0 }
+      } ?: Random.nextInt(1000, 99999)
+
+    val sessionConfig = NativeSessionConfig(
+      mode = mode,
+      roomCode = roomCode,
+      playerName = currentSettings.playerName,
+      seed = explicitSeed ?: restoredSeed,
+      micEnabled = micActive,
+      hasMicPermission = _hasMicPermission.value,
+      sensitivity = currentSettings.lookSensitivity,
+      performanceMode = currentSettings.performanceMode ||
+        currentSettings.graphics.preset == GraphicsQualityPreset.PERFORMANCE,
+      graphics = currentSettings.graphics,
+      orientationMode = currentSettings.orientationMode,
+      audioMode = currentSettings.audioMode,
+      masterVolume = currentSettings.masterVolume,
+      vibrationEnabled = currentSettings.vibrationEnabled,
+      vibrationIntensity = currentSettings.vibrationIntensity,
+      difficulty = currentSettings.difficulty,
+      savedStateJson = savedStateJson,
+      useInternetFirebase = useInternetFirebase,
+      maxPlayers = maxPlayers,
+      skipWaitingLobby = skipWaitingLobby,
+      precreatedHostRoom = precreatedHostRoom,
+      absurdMode = currentSettings.absurdMode,
+    )
+
+    val engine =
+      try {
+        NativeGameEngine(getApplication(), sessionConfig)
+      } catch (t: Throwable) {
+        _engineError.value =
+          "Oyun motoru başlatılamadı: ${t.localizedMessage ?: t::class.java.simpleName}"
+        return
+      }
+
+    engine.attachCallbacks(
+      object : NativeEngineCallbacks {
+        override fun onNetworkStatus(
+          role: RoomRole,
+          roomCode: String,
+          connected: Boolean,
+          message: String,
+          phase: GamePhase,
+          players: List<PlayerSummary>,
+        ) {
+          viewModelScope.launch {
+            if (_activeEngine.value !== engine) return@launch
+            val cur = _screenState.value as? ScreenState.SessionActive ?: return@launch
+            _screenState.value = cur.copy(
+              role = role,
+              roomCode = roomCode,
+              isConnected = connected,
+              connectionMessage = message,
+              phase = phase,
+              players = players.ifEmpty { cur.players },
+            )
+          }
+        }
+
+        override fun onTelemetry(telemetry: GameTelemetry) {
+          viewModelScope.launch {
+            if (_activeEngine.value !== engine) return@launch
+            val cur = _screenState.value as? ScreenState.SessionActive ?: return@launch
+            _screenState.value = cur.copy(telemetry = telemetry)
+          }
+        }
+
+        override fun onSaveCheckpoint(json: String) {
+          viewModelScope.launch { settingsRepo.saveSoloRun(json) }
+          recordAchievements(deltas = mapOf("checkpointsSaved" to 1L))
+        }
+
+        override fun onGameEnded(result: GameResultData) {
+          viewModelScope.launch {
+            if (_activeEngine.value !== engine) return@launch
+            handleGameEnded(result)
+          }
+        }
+
+        override fun onAchievementMetrics(
+          deltas: Map<String, Long>,
+          minStats: Map<String, Long>,
+          maxStats: Map<String, Long>,
+          flags: Set<String>,
+        ) {
+          recordAchievements(deltas, minStats, maxStats, flags)
+        }
+
+        override fun onElevatorMatchLaunch(
+          isHost: Boolean,
+          roomCode: String,
+          seed: Int,
+          maxPlayers: Int,
+        ) {
+          viewModelScope.launch {
+            if (_activeEngine.value !== engine) return@launch
+            launchSession(
+              mode = if (isHost) GameMode.CREATE_ROOM else GameMode.JOIN_ROOM,
+              role = if (isHost) RoomRole.HOST else RoomRole.CLIENT,
+              roomCode = roomCode,
+              phase = GamePhase.PLAYING,
+              initialMessage =
+                if (isHost) "Asansör Oda #$roomCode başlatılıyor (Dağıtılmış Yük • ${maxPlayers}P)..."
+                else "Asansörle Oda #$roomCode görevine iniş yapılıyor...",
+              useInternetFirebase = useInternetFirebase,
+              maxPlayers = maxPlayers,
+              skipWaitingLobby = true,
+              precreatedHostRoom = true,
+              explicitSeed = seed,
+            )
+          }
+        }
+
+        override fun onEngineError(message: String) {
+          viewModelScope.launch {
+            if (_activeEngine.value !== engine) return@launch
+            _engineError.value = message
+          }
         }
       }
-    val jsonStr = config.toString()
-    if (engineReady) {
-      _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.initSession($jsonStr);")
-    } else {
-      pendingConfigJson = jsonStr
+    )
+
+    _activeEngine.value = engine
+    try {
+      engine.start()
+    } catch (t: Throwable) {
+      runCatching { engine.dispose() }
+      if (_activeEngine.value === engine) _activeEngine.value = null
+      _engineError.value =
+        "Oturum başlatılırken hata oluştu: ${t.localizedMessage ?: t::class.java.simpleName}"
     }
   }
 
   fun hostStartMatch() {
-    _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.hostStartMatch();")
+    _activeEngine.value?.startHostMatch()
   }
 
   fun toggleMic() {
     val nextMuted = !_micMuted.value
     if (!nextMuted && !_hasMicPermission.value) return
     _micMuted.value = nextMuted
-    _jsCommandChannel.trySend(
-      "window.FrekansApp && window.FrekansApp.setMicEnabled(${!nextMuted});"
-    )
+    _activeEngine.value?.setMicSettings(!nextMuted, _hasMicPermission.value)
   }
 
   fun submitKeypadCode(code: String) {
-    val escaped = JSONObject.quote(code)
-    _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.submitKeypadCode($escaped);")
+    _activeEngine.value?.submitKeypadCode(code)
   }
 
   fun closeKeypad() {
@@ -372,19 +578,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     if (cur is ScreenState.SessionActive) {
       _screenState.value = cur.copy(telemetry = cur.telemetry.copy(keypadOpen = false))
     }
-    _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.closeKeypad();")
+    _activeEngine.value?.setKeypadOpen(false)
   }
 
   fun leaveSession() {
-    _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.destroySession();")
-    pendingConfigJson = null
+    _activeEngine.value?.dispose()
+    _activeEngine.value = null
     _engineError.value = null
-    engineReady = false
     _screenState.value = ScreenState.Lobby
-  }
-
-  fun onWebViewDisposed() {
-    engineReady = false
   }
 
   fun replayLastMode(mode: GameMode) {
@@ -393,221 +594,60 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
       GameMode.QUICK_MATCH -> startQuickMatch()
       GameMode.CREATE_ROOM -> createPrivateRoom()
       GameMode.JOIN_ROOM -> _screenState.value = ScreenState.Lobby
+      GameMode.ELEVATOR_HUB -> startElevatorHub()
     }
   }
 
-  // --- Called from WebView JS Bridge on Main Thread ---
-
-  fun onJsEngineReady() {
-    engineReady = true
-    _engineError.value = null
-    pendingConfigJson?.let { cfg ->
-      pendingConfigJson = null
-      _jsCommandChannel.trySend("window.FrekansApp && window.FrekansApp.initSession($cfg);")
+  private fun handleGameEnded(result: GameResultData) {
+    val cur = _screenState.value as? ScreenState.SessionActive
+    val mode = cur?.mode ?: result.mode
+    if (result.escaped) {
+      viewModelScope.launch { settingsRepo.recordEscape(result.elapsedSeconds) }
     }
-  }
+    if (mode == GameMode.OFFLINE) {
+      viewModelScope.launch { settingsRepo.clearSavedSoloRun() }
+    }
 
-  fun onJsEngineError(message: String) {
-    _engineError.value = message
-  }
+    val endDeltas = buildMap {
+      if (result.escaped) {
+        put("escapes", 1L)
+        if (mode == GameMode.OFFLINE) put("soloEscapes", 1L) else put("coopEscapes", 1L)
+      } else {
+        put("deaths", 1L)
+      }
+    }
+    val endMin =
+      if (result.escaped && result.elapsedSeconds > 0) mapOf("fastestEscapeSec" to result.elapsedSeconds.toLong())
+      else emptyMap()
 
-  fun onJsSessionStatus(jsonStr: String) {
-    val cur = _screenState.value as? ScreenState.SessionActive ?: return
-    runCatching {
-      val obj = JSONObject(jsonStr)
-      val roleStr = obj.optString("role", cur.role.name)
-      val role = RoomRole.entries.firstOrNull { it.name == roleStr } ?: cur.role
-      val roomCode = obj.optString("roomCode", cur.roomCode)
-      val connected = obj.optBoolean("connected", cur.isConnected)
-      val message = obj.optString("message", cur.connectionMessage)
-      val phaseStr = obj.optString("phase", cur.phase.name)
-      val phase = GamePhase.entries.firstOrNull { it.name == phaseStr } ?: cur.phase
-
-      val playersArr = obj.optJSONArray("players") ?: JSONArray()
-      val players = buildList {
-        for (i in 0 until playersArr.length()) {
-          val p = playersArr.optJSONObject(i) ?: continue
-          add(
-            PlayerSummary(
-              id = p.optString("id"),
-              name = p.optString("name", "Oyuncu"),
-              isHost = p.optBoolean("isHost", false),
-              alive = p.optBoolean("alive", true),
-              sanity = p.optInt("sanity", 100),
-              isSpeaking = p.optBoolean("isSpeaking", false),
-            )
-          )
+    val endFlags = buildSet {
+      if (result.escaped) {
+        if (settings.value.graphics.preset == GraphicsQualityPreset.EXTREME_4K) add("flag_4k_escape")
+        if (settings.value.orientationMode == OrientationFixMode.VIRTUAL_LANDSCAPE_90 || currentSessionVirtualLandscape) {
+          add("flag_virtual_landscape_escape")
         }
-      }
-
-      _screenState.value =
-        cur.copy(
-          role = role,
-          roomCode = roomCode,
-          isConnected = connected,
-          connectionMessage = message,
-          phase = phase,
-          players = players.ifEmpty { cur.players },
-        )
-    }
-  }
-
-  fun onJsTelemetry(jsonStr: String) {
-    val cur = _screenState.value as? ScreenState.SessionActive ?: return
-    runCatching {
-      val obj = JSONObject(jsonStr)
-      val digitsArr = obj.optJSONArray("discoveredDigits")
-      val digits =
-        if (digitsArr != null && digitsArr.length() == 4) {
-          List(4) { idx -> digitsArr.optString(idx, "?") }
-        } else {
-          cur.telemetry.discoveredDigits
+        if (settings.value.activeUsername != null) add("flag_registered_escape")
+        if (currentSessionResumed) add("flag_checkpoint_resume")
+        if (mode != GameMode.OFFLINE && result.totalPlayers > 1) {
+          if (result.survivorsCount >= result.totalPlayers) add("flag_coop_squad_escape")
+          else if (result.survivorsCount == 1) add("flag_coop_clutch_solo")
         }
-
-      val nextTelemetry =
-        cur.telemetry.copy(
-          sanity = obj.optInt("sanity", cur.telemetry.sanity),
-          battery = obj.optInt("battery", cur.telemetry.battery),
-          flashlightOn = obj.optBoolean("flashlightOn", cur.telemetry.flashlightOn),
-          crouching = obj.optBoolean("crouching", cur.telemetry.crouching),
-          fusesCarried = obj.optInt("fusesCarried", cur.telemetry.fusesCarried),
-          fusesInstalled = obj.optInt("fusesInstalled", cur.telemetry.fusesInstalled),
-          discoveredDigits = digits,
-          monsterDistance = obj.optDouble("monsterDistance", 99.0).toFloat(),
-          monsterState = obj.optString("monsterState", cur.telemetry.monsterState),
-          micLevel = obj.optDouble("micLevel", 0.0).toFloat(),
-          isMimicking = obj.optBoolean("isMimicking", false),
-          mimicSpeakerName = obj.optString("mimicSpeakerName", ""),
-          interactPrompt = obj.optString("interactPrompt", ""),
-          statusBanner = obj.optString("statusBanner", ""),
-          elapsedSeconds = obj.optInt("elapsedSeconds", cur.telemetry.elapsedSeconds),
-          inSafeZone = obj.optBoolean("inSafeZone", cur.telemetry.inSafeZone),
-          currentRoomName = obj.optString("currentRoomName", cur.telemetry.currentRoomName),
-          keypadOpen = obj.optBoolean("keypadOpen", cur.telemetry.keypadOpen),
-          alive = obj.optBoolean("alive", cur.telemetry.alive),
-        )
-      _screenState.value = cur.copy(telemetry = nextTelemetry)
+      } else {
+        add("flag_first_death")
+        if (result.elapsedSeconds in 1..35) add("flag_quick_death")
+      }
     }
-  }
+    recordAchievements(deltas = endDeltas, minStats = endMin, flags = endFlags)
 
-  fun onJsGameEnded(jsonStr: String) {
-    val cur = _screenState.value as? ScreenState.SessionActive ?: return
-    runCatching {
-      val obj = JSONObject(jsonStr)
-      val escaped = obj.optBoolean("escaped", false)
-      val reason = obj.optString("reason", if (escaped) "Tahliye tamamlandı!" else "Yankı-01 sizi yakaladı.")
-      val elapsed = obj.optInt("elapsedSeconds", cur.telemetry.elapsedSeconds)
-      val fuses = obj.optInt("fusesInstalled", cur.telemetry.fusesInstalled)
-      val survivors = obj.optInt("survivorsCount", if (escaped) 1 else 0)
-      val total = obj.optInt("totalPlayers", cur.players.size)
-
-      if (escaped) {
-        viewModelScope.launch { settingsRepo.recordEscape(elapsed) }
-      }
-      if (cur.mode == GameMode.OFFLINE) {
-        viewModelScope.launch { settingsRepo.clearSavedSoloRun() }
-      }
-
-      val endDeltas = buildMap {
-        if (escaped) {
-          put("escapes", 1L)
-          if (cur.mode == GameMode.OFFLINE) put("soloEscapes", 1L) else put("coopEscapes", 1L)
-        } else {
-          put("deaths", 1L)
-        }
-      }
-      val endMin =
-        if (escaped && elapsed > 0) mapOf("fastestEscapeSec" to elapsed.toLong()) else emptyMap()
-      val endFlags = buildSet {
-        if (escaped) {
-          if (settings.value.graphics.preset == GraphicsQualityPreset.EXTREME_4K) {
-            add("flag_4k_escape")
-          }
-          if (
-            settings.value.orientationMode == OrientationFixMode.VIRTUAL_LANDSCAPE_90 ||
-              currentSessionVirtualLandscape
-          ) {
-            add("flag_virtual_landscape_escape")
-          }
-          if (settings.value.activeUsername != null) {
-            add("flag_registered_escape")
-          }
-          if (currentSessionResumed) {
-            add("flag_checkpoint_resume")
-          }
-          if (cur.mode != GameMode.OFFLINE && total > 1) {
-            if (survivors >= total) add("flag_coop_squad_escape")
-            else if (survivors == 1) add("flag_coop_clutch_solo")
-          }
-        } else {
-          add("flag_first_death")
-          if (elapsed in 1..35) add("flag_quick_death")
-        }
-      }
-      recordAchievements(deltas = endDeltas, minStats = endMin, flags = endFlags)
-
-      _screenState.value =
-        ScreenState.Result(
-          GameResultData(
-            escaped = escaped,
-            reason = reason,
-            elapsedSeconds = elapsed,
-            fusesInstalled = fuses,
-            survivorsCount = survivors,
-            totalPlayers = total,
-            mode = cur.mode,
-          )
-        )
-    }
-  }
-
-  fun onJsSaveState(jsonStr: String) {
-    viewModelScope.launch { settingsRepo.saveSoloRun(jsonStr) }
-    recordAchievements(deltas = mapOf("checkpointsSaved" to 1L))
+    _activeEngine.value?.dispose()
+    _activeEngine.value = null
+    _screenState.value = ScreenState.Result(result)
   }
 
   fun notifyVirtualLandscapeActive(active: Boolean) {
     currentSessionVirtualLandscape = active
     if (active) {
       recordAchievements(flags = setOf("flag_virtual_landscape"))
-    }
-  }
-
-  fun onJsAchievementMetrics(jsonStr: String) {
-    runCatching {
-      val obj = JSONObject(jsonStr)
-      val deltasObj = obj.optJSONObject("deltas")
-      val minObj = obj.optJSONObject("minStats")
-      val maxObj = obj.optJSONObject("maxStats")
-      val flagsArr = obj.optJSONArray("flags")
-
-      val deltas = HashMap<String, Long>()
-      deltasObj?.keys()?.forEach { k ->
-        val v = deltasObj.optLong(k, 0L)
-        if (v > 0L) deltas[k] = v
-      }
-
-      val minStats = HashMap<String, Long>()
-      minObj?.keys()?.forEach { k ->
-        val v = minObj.optLong(k, 0L)
-        if (v > 0L) minStats[k] = v
-      }
-
-      val maxStats = HashMap<String, Long>()
-      maxObj?.keys()?.forEach { k ->
-        val v = maxObj.optLong(k, 0L)
-        if (v > 0L) maxStats[k] = v
-      }
-
-      val flags = HashSet<String>()
-      if (flagsArr != null) {
-        for (i in 0 until flagsArr.length()) {
-          val f = flagsArr.optString(i, "")
-          if (f.isNotBlank()) flags.add(f)
-        }
-      }
-
-      recordAchievements(deltas = deltas, minStats = minStats, maxStats = maxStats, flags = flags)
     }
   }
 
@@ -631,30 +671,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun triggerHaptic(type: String) {
-    val context = getApplication<Application>()
-    val vibrator =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val mgr = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-        mgr?.defaultVibrator
-      } else {
-        @Suppress("DEPRECATION")
-        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-      } ?: return
-
-    if (!vibrator.hasVibrator()) return
-
-    val effect =
-      when (type) {
-        "jumpscare" ->
-          VibrationEffect.createWaveform(longArrayOf(0, 140, 50, 220), intArrayOf(0, 255, 0, 255), -1)
-        "heartbeat" ->
-          VibrationEffect.createOneShot(45, 110)
-        "pickup" ->
-          VibrationEffect.createOneShot(25, 150)
-        else ->
-          VibrationEffect.createOneShot(30, 120)
-      }
-    vibrator.vibrate(effect)
+  override fun onCleared() {
+    _activeEngine.value?.dispose()
+    _activeEngine.value = null
+    super.onCleared()
   }
 }

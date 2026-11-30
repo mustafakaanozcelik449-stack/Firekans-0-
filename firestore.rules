@@ -1,0 +1,468 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+    }
+
+    function isRoomHost(roomId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+             get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 32 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidOnlineRoom(data) {
+      return data.hostUid is string &&
+             data.hostUid.size() >= 1 &&
+             data.hostUid.size() <= 128 &&
+             data.roomCode is string &&
+             data.roomCode.size() == 4 &&
+             data.roomCode.matches('^[0-9]{4}$') &&
+             data.mode in ['QUICK_MATCH', 'CREATE_ROOM', 'ELEVATOR_BOARD'] &&
+             data.phase in ['WAITING_LOBBY', 'PLAYING', 'GAME_OVER'] &&
+             data.publicRoom is bool &&
+             data.seed is int &&
+             data.difficulty in ['EASY', 'NORMAL', 'HARD', 'NIGHTMARE'] &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 15 &&
+             (data.memberUids[0] is string) &&
+             data.maxPlayers is int &&
+             data.maxPlayers >= 2 &&
+             data.maxPlayers <= 15 &&
+             data.playerCount is int &&
+             data.playerCount >= 1 &&
+             data.playerCount <= data.maxPlayers &&
+             data.playerCount == data.memberUids.size() &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidRoomPlayer(data, roomId, playerUid) {
+      return data.playerUid is string &&
+             data.playerUid == playerUid &&
+             data.roomId is string &&
+             data.roomId == roomId &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 24 &&
+             data.hostRole is bool &&
+             data.x is number &&
+             data.z is number &&
+             data.yaw is number &&
+             data.crouching is bool &&
+             data.flashlightOn is bool &&
+             data.uvMode is bool &&
+             data.alive is bool &&
+             data.hiding is bool &&
+             data.sprinting is bool &&
+             data.sanity is int &&
+             data.sanity >= 0 &&
+             data.sanity <= 100 &&
+             (!('stunIp' in data) || (data.stunIp is string && data.stunIp.size() <= 64)) &&
+             (!('stunPort' in data) || (data.stunPort is int && data.stunPort >= 0 && data.stunPort <= 65535)) &&
+             (!('lanIp' in data) || (data.lanIp is string && data.lanIp.size() <= 64)) &&
+             (!('lanPort' in data) || (data.lanPort is int && data.lanPort >= 0 && data.lanPort <= 65535)) &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidWorldSync(data, hostUid) {
+      return data.hostUid is string &&
+             data.hostUid == hostUid &&
+             data.fusesInstalled is int &&
+             data.fusesInstalled >= 0 &&
+             data.fusesInstalled <= 3 &&
+             data.serverBooted is bool &&
+             data.airlockOpen is bool &&
+             data.openDoors is list &&
+             data.openDoors.size() <= 40 &&
+             (data.openDoors.size() == 0 || data.openDoors[0] is string) &&
+             data.unlockedDoors is list &&
+             data.unlockedDoors.size() <= 40 &&
+             (data.unlockedDoors.size() == 0 || data.unlockedDoors[0] is string) &&
+             data.monsters is list &&
+             data.monsters.size() <= 10 &&
+             (data.monsters.size() == 0 || data.monsters[0] is map) &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidRoomAction(data) {
+      return data.senderUid is string &&
+             data.senderUid == request.auth.uid &&
+             data.senderName is string &&
+             data.senderName.size() >= 1 &&
+             data.senderName.size() <= 24 &&
+             data.kind is string &&
+             data.kind.size() >= 1 &&
+             data.kind.size() <= 32 &&
+             data.value is string &&
+             data.value.size() <= 160 &&
+             (!('payload' in data) || data.payload is map) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    // 1. User Profiles (strictly owner-isolated)
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Online Multiplayer Rooms
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() &&
+                    isValidId(roomId) &&
+                    (
+                      request.auth.uid in existing().memberUids ||
+                      (existing().phase in ['WAITING_LOBBY', 'PLAYING'] && existing().playerCount < existing().maxPlayers)
+                    );
+
+      allow list: if isSignedIn() &&
+                     (
+                       request.auth.uid in existing().memberUids ||
+                       (existing().publicRoom == true && existing().phase == 'WAITING_LOBBY')
+                     );
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       incoming().keys().hasAll([
+                         'hostUid', 'roomCode', 'mode', 'phase', 'publicRoom',
+                         'seed', 'difficulty', 'memberUids', 'playerCount', 'maxPlayers',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'hostUid', 'roomCode', 'mode', 'phase', 'publicRoom',
+                         'seed', 'difficulty', 'memberUids', 'playerCount', 'maxPlayers',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().hostUid == request.auth.uid &&
+                       (incoming().phase == 'WAITING_LOBBY' || (incoming().mode == 'ELEVATOR_BOARD' && incoming().phase == 'PLAYING')) &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().playerCount == 1 &&
+                       isValidOnlineRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidOnlineRoom(incoming()) &&
+                       existing().phase != 'GAME_OVER' &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().mode == existing().mode &&
+                       incoming().publicRoom == existing().publicRoom &&
+                       incoming().maxPlayers == existing().maxPlayers &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Join open waiting lobby or elevator-boarded room
+                         (
+                           (existing().phase == 'WAITING_LOBBY' || existing().mode == 'ELEVATOR_BOARD') &&
+                           existing().playerCount < existing().maxPlayers &&
+                           !(request.auth.uid in existing().memberUids) &&
+                           (request.auth.uid in incoming().memberUids) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().playerCount == existing().playerCount + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'playerCount', 'updatedAt'])
+                         ) ||
+                         // Action 2: Non-host member leaves room
+                         (
+                           (request.auth.uid in existing().memberUids) &&
+                           request.auth.uid != existing().hostUid &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().playerCount == existing().playerCount - 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'playerCount', 'updatedAt'])
+                         ) ||
+                         // Action 3: Host manages phase, seed, difficulty, or kicks/ends
+                         (
+                           request.auth.uid == existing().hostUid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'phase', 'seed', 'difficulty', 'memberUids', 'playerCount', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().hostUid == request.auth.uid;
+
+      // 2a. Player states inside room
+      match /players/{playerUid} {
+        allow get, list: if isRoomMember(roomId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(playerUid) &&
+                         request.auth.uid == playerUid &&
+                         isRoomMember(roomId) &&
+                         incoming().keys().hasAll([
+                           'playerUid', 'roomId', 'name', 'hostRole', 'x', 'z', 'yaw',
+                           'crouching', 'flashlightOn', 'uvMode', 'alive', 'hiding',
+                           'sprinting', 'sanity', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'playerUid', 'roomId', 'name', 'hostRole', 'x', 'z', 'yaw',
+                           'crouching', 'flashlightOn', 'uvMode', 'alive', 'hiding',
+                           'sprinting', 'sanity', 'stunIp', 'stunPort', 'lanIp', 'lanPort',
+                           'updatedAt'
+                         ]) &&
+                         isValidRoomPlayer(incoming(), roomId, playerUid);
+
+        allow update: if isSignedIn() &&
+                         isValidId(playerUid) &&
+                         request.auth.uid == playerUid &&
+                         isRoomMember(roomId) &&
+                         incoming().playerUid == existing().playerUid &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().hostRole == existing().hostRole &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'x', 'z', 'yaw', 'crouching', 'flashlightOn',
+                           'uvMode', 'alive', 'hiding', 'sprinting', 'sanity',
+                           'stunIp', 'stunPort', 'lanIp', 'lanPort', 'updatedAt'
+                         ]) &&
+                         isValidRoomPlayer(incoming(), roomId, playerUid);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(playerUid) &&
+                         (request.auth.uid == playerUid || isRoomHost(roomId));
+      }
+
+      // 2b. Authoritative host world snapshot
+      match /sync/{syncId} {
+        allow get, list: if isRoomMember(roomId);
+
+        allow create: if isRoomHost(roomId) &&
+                         syncId == 'world' &&
+                         incoming().keys().hasAll([
+                           'hostUid', 'fusesInstalled', 'serverBooted', 'airlockOpen',
+                           'openDoors', 'unlockedDoors', 'monsters', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'hostUid', 'fusesInstalled', 'serverBooted', 'airlockOpen',
+                           'openDoors', 'unlockedDoors', 'monsters', 'updatedAt'
+                         ]) &&
+                         isValidWorldSync(incoming(), request.auth.uid);
+
+        allow update: if isRoomHost(roomId) &&
+                         syncId == 'world' &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'fusesInstalled', 'serverBooted', 'airlockOpen',
+                           'openDoors', 'unlockedDoors', 'monsters', 'updatedAt'
+                         ]) &&
+                         isValidWorldSync(incoming(), existing().hostUid);
+
+        allow delete: if isRoomHost(roomId);
+      }
+
+      // 2c. Append-only action/event feed
+      match /actions/{actionId} {
+        allow get, list: if isRoomMember(roomId);
+
+        allow create: if isRoomMember(roomId) &&
+                         isValidId(actionId) &&
+                         incoming().keys().hasAll([
+                           'senderUid', 'senderName', 'kind', 'value', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'senderUid', 'senderName', 'kind', 'value', 'payload', 'createdAt'
+                         ]) &&
+                         isValidRoomAction(incoming());
+
+        allow update: if false;
+        allow delete: if isRoomHost(roomId);
+      }
+    }
+
+    function isValidElevatorHub(data) {
+      return data.hubCode is string &&
+             data.hubCode.size() >= 1 &&
+             data.hubCode.size() <= 16 &&
+             data.publicHub is bool &&
+             data.maxOccupants is int &&
+             data.maxOccupants >= 4 &&
+             data.maxOccupants <= 24 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidHubOccupant(data, hubId, playerUid) {
+      return data.playerUid is string &&
+             data.playerUid == playerUid &&
+             data.hubId is string &&
+             data.hubId == hubId &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 24 &&
+             data.x is number &&
+             data.z is number &&
+             data.yaw is number &&
+             data.elevatorId is string &&
+             data.elevatorId in ['', 'elev_1', 'elev_2', 'elev_3', 'elev_4'] &&
+             (!('stunIp' in data) || (data.stunIp is string && data.stunIp.size() <= 64)) &&
+             (!('stunPort' in data) || (data.stunPort is int && data.stunPort >= 0 && data.stunPort <= 65535)) &&
+             (!('lanIp' in data) || (data.lanIp is string && data.lanIp.size() <= 64)) &&
+             (!('lanPort' in data) || (data.lanPort is int && data.lanPort >= 0 && data.lanPort <= 65535)) &&
+             data.heartbeatMs is int &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidHubElevator(data, hubId, elevId) {
+      return data.elevId is string &&
+             data.elevId == elevId &&
+             data.elevId in ['elev_1', 'elev_2', 'elev_3', 'elev_4'] &&
+             data.hubId is string &&
+             data.hubId == hubId &&
+             data.capacity is int &&
+             data.capacity in [2, 4, 8, 15] &&
+             data.controllerUid is string &&
+             data.controllerUid.size() <= 128 &&
+             data.phase in ['IDLE', 'COUNTDOWN', 'LAUNCHING'] &&
+             data.countdownEndsAtMs is int &&
+             data.targetRoomCode is string &&
+             data.targetRoomCode.size() <= 4 &&
+             data.targetHostUid is string &&
+             data.targetHostUid.size() <= 128 &&
+             data.targetSeed is int &&
+             data.riderUids is list &&
+             data.riderUids.size() <= 15 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // 3. Shared 3D DOORS-style Elevator Hubs
+    match /hubs/{hubId} {
+      allow get, list: if isSignedIn() && isValidId(hubId);
+
+      allow create, update: if isSignedIn() &&
+                               isValidId(hubId) &&
+                               incoming().keys().hasAll(['hubCode', 'publicHub', 'maxOccupants', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['hubCode', 'publicHub', 'maxOccupants', 'updatedAt']) &&
+                               isValidElevatorHub(incoming());
+
+      match /occupants/{playerUid} {
+        allow get, list: if isSignedIn() && isValidId(hubId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(hubId) &&
+                         isValidId(playerUid) &&
+                         request.auth.uid == playerUid &&
+                         incoming().keys().hasAll([
+                           'playerUid', 'hubId', 'name', 'x', 'z', 'yaw',
+                           'elevatorId', 'heartbeatMs', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'playerUid', 'hubId', 'name', 'x', 'z', 'yaw',
+                           'elevatorId', 'stunIp', 'stunPort', 'lanIp', 'lanPort',
+                           'heartbeatMs', 'updatedAt'
+                         ]) &&
+                         isValidHubOccupant(incoming(), hubId, playerUid);
+
+        allow update: if isSignedIn() &&
+                         isValidId(hubId) &&
+                         isValidId(playerUid) &&
+                         request.auth.uid == playerUid &&
+                         incoming().playerUid == existing().playerUid &&
+                         incoming().hubId == existing().hubId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'x', 'z', 'yaw', 'elevatorId',
+                           'stunIp', 'stunPort', 'lanIp', 'lanPort',
+                           'heartbeatMs', 'updatedAt'
+                         ]) &&
+                         isValidHubOccupant(incoming(), hubId, playerUid);
+
+        allow delete: if isSignedIn() && isValidId(hubId) && request.auth.uid == playerUid;
+      }
+
+      match /elevators/{elevId} {
+        allow get, list: if isSignedIn() && isValidId(hubId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(hubId) &&
+                         elevId in ['elev_1', 'elev_2', 'elev_3', 'elev_4'] &&
+                         incoming().keys().hasAll([
+                           'elevId', 'hubId', 'capacity', 'controllerUid', 'phase',
+                           'countdownEndsAtMs', 'targetRoomCode', 'targetHostUid',
+                           'targetSeed', 'riderUids', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'elevId', 'hubId', 'capacity', 'controllerUid', 'phase',
+                           'countdownEndsAtMs', 'targetRoomCode', 'targetHostUid',
+                           'targetSeed', 'riderUids', 'updatedAt'
+                         ]) &&
+                         incoming().controllerUid == request.auth.uid &&
+                         isValidHubElevator(incoming(), hubId, elevId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(hubId) &&
+                         elevId in ['elev_1', 'elev_2', 'elev_3', 'elev_4'] &&
+                         incoming().elevId == existing().elevId &&
+                         incoming().hubId == existing().hubId &&
+                         incoming().capacity == existing().capacity &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'controllerUid', 'phase', 'countdownEndsAtMs',
+                           'targetRoomCode', 'targetHostUid', 'targetSeed',
+                           'riderUids', 'updatedAt'
+                         ]) &&
+                         (incoming().controllerUid == request.auth.uid || incoming().phase == 'IDLE') &&
+                         isValidHubElevator(incoming(), hubId, elevId);
+      }
+    }
+  }
+}

@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AchievementCatalog
 import com.example.model.AchievementDef
+import com.example.model.AudioQualityMode
+import com.example.model.GameDifficulty
 import com.example.model.GraphicsQualityPreset
 import com.example.model.GraphicsSettings
 import com.example.model.OrientationFixMode
@@ -44,8 +46,15 @@ class SettingsRepository(private val context: Context) {
     val ACCOUNTS_JSON = stringPreferencesKey("accounts_json")
     val GRAPHICS_JSON = stringPreferencesKey("graphics_json")
     val ORIENTATION_MODE = stringPreferencesKey("orientation_mode")
+    val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
+    val AUDIO_MODE = stringPreferencesKey("audio_mode")
+    val MASTER_VOLUME = floatPreferencesKey("master_volume")
+    val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
+    val VIBRATION_INTENSITY = floatPreferencesKey("vibration_intensity")
+    val DIFFICULTY = stringPreferencesKey("difficulty")
     val GUEST_ACHIEVEMENT_STATS_JSON = stringPreferencesKey("guest_achievement_stats_json")
     val GUEST_UNLOCKED_ACHIEVEMENTS_JSON = stringPreferencesKey("guest_unlocked_achievements_json")
+    val ABSURD_MODE = booleanPreferencesKey("absurd_mode")
   }
 
   private val usernamePattern = Regex("^[\\p{L}0-9_.-]{3,16}$")
@@ -102,6 +111,12 @@ class SettingsRepository(private val context: Context) {
         playerName = playerName,
         lookSensitivity = prefs[Keys.LOOK_SENSITIVITY] ?: 1.0f,
         micEnabled = prefs[Keys.MIC_ENABLED] ?: true,
+        performanceMode = prefs[Keys.PERFORMANCE_MODE] ?: false,
+        audioMode = AudioQualityMode.fromName(prefs[Keys.AUDIO_MODE]),
+        masterVolume = (prefs[Keys.MASTER_VOLUME] ?: 1.0f).coerceIn(0f, 1f),
+        vibrationEnabled = prefs[Keys.VIBRATION_ENABLED] ?: true,
+        vibrationIntensity = (prefs[Keys.VIBRATION_INTENSITY] ?: 1.0f).coerceIn(0.25f, 1.5f),
+        difficulty = GameDifficulty.fromName(prefs[Keys.DIFFICULTY]),
         bestEscapeSeconds = bestEscape,
         escapeCount = escapeCount,
         savedRunJson = savedJson,
@@ -110,6 +125,7 @@ class SettingsRepository(private val context: Context) {
         orientationMode = OrientationFixMode.fromName(prefs[Keys.ORIENTATION_MODE]),
         achievementStats = achStats,
         unlockedAchievements = unlocked,
+        absurdMode = prefs[Keys.ABSURD_MODE] ?: false,
       )
     }
 
@@ -223,31 +239,83 @@ class SettingsRepository(private val context: Context) {
     context.dataStore.edit { it[Keys.ORIENTATION_MODE] = mode.name }
   }
 
-  suspend fun updateGraphicsSettings(graphics: GraphicsSettings) {
-    val sanitized =
-      graphics.copy(
-        resolutionScale = graphics.resolutionScale.coerceIn(0.65f, 2.50f),
-        shadowResolution = graphics.shadowResolution.coerceIn(0, 4096),
-        anisotropy = graphics.anisotropy.coerceIn(1, 16),
-        exposure = graphics.exposure.coerceIn(0.85f, 1.75f),
-        maxFps = if (graphics.maxFps in listOf(30, 60, 120)) graphics.maxFps else 60,
-      )
-    val json =
-      JSONObject().apply {
-        put("preset", sanitized.preset.name)
-        put("resolutionScale", sanitized.resolutionScale.toDouble())
-        put("shadowResolution", sanitized.shadowResolution)
-        put("anisotropy", sanitized.anisotropy)
-        put("bloomEnabled", sanitized.bloomEnabled)
-        put("volumetricBeamEnabled", sanitized.volumetricBeamEnabled)
-        put("reflectionsEnabled", sanitized.reflectionsEnabled)
-        put("sharpenAndChromaticEnabled", sanitized.sharpenAndChromaticEnabled)
-        put("filmGrainEnabled", sanitized.filmGrainEnabled)
-        put("exposure", sanitized.exposure.toDouble())
-        put("maxFps", sanitized.maxFps)
-        put("showFpsCounter", sanitized.showFpsCounter)
+  suspend fun updateAudioMode(mode: AudioQualityMode) {
+    context.dataStore.edit { it[Keys.AUDIO_MODE] = mode.name }
+  }
+
+  suspend fun updateMasterVolume(volume: Float) {
+    context.dataStore.edit { it[Keys.MASTER_VOLUME] = volume.coerceIn(0f, 1f) }
+  }
+
+  suspend fun updateVibrationEnabled(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.VIBRATION_ENABLED] = enabled }
+  }
+
+  suspend fun updateVibrationIntensity(intensity: Float) {
+    context.dataStore.edit { it[Keys.VIBRATION_INTENSITY] = intensity.coerceIn(0.25f, 1.5f) }
+  }
+
+  suspend fun updateDifficulty(difficulty: GameDifficulty) {
+    context.dataStore.edit { it[Keys.DIFFICULTY] = difficulty.name }
+  }
+
+  suspend fun updateAbsurdMode(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.ABSURD_MODE] = enabled }
+  }
+
+  suspend fun setPerformanceMode(enabled: Boolean, graphics: GraphicsSettings) {
+    val sanitized = sanitizeGraphics(graphics)
+    context.dataStore.edit { prefs ->
+      prefs[Keys.PERFORMANCE_MODE] = enabled
+      if (enabled) {
+        prefs[Keys.AUDIO_MODE] = AudioQualityMode.LIGHT.name
+        prefs[Keys.MASTER_VOLUME] = 0.55f
+        prefs[Keys.VIBRATION_ENABLED] = false
+      } else {
+        prefs[Keys.AUDIO_MODE] = AudioQualityMode.FULL.name
+        prefs[Keys.MASTER_VOLUME] = 1.0f
+        prefs[Keys.VIBRATION_ENABLED] = true
       }
-    context.dataStore.edit { it[Keys.GRAPHICS_JSON] = json.toString() }
+      prefs[Keys.GRAPHICS_JSON] = encodeGraphics(sanitized)
+    }
+  }
+
+  private fun sanitizeGraphics(graphics: GraphicsSettings): GraphicsSettings =
+    graphics.copy(
+      resolutionScale = graphics.resolutionScale.coerceIn(0.50f, 2.50f),
+      shadowResolution = graphics.shadowResolution.coerceIn(0, 4096),
+      anisotropy = graphics.anisotropy.coerceIn(1, 16),
+      exposure = graphics.exposure.coerceIn(0.85f, 1.75f),
+      maxFps = if (graphics.maxFps in listOf(30, 60, 120)) graphics.maxFps else 60,
+    )
+
+  private fun encodeGraphics(sanitized: GraphicsSettings): String =
+    JSONObject().apply {
+      put("preset", sanitized.preset.name)
+      put("resolutionScale", sanitized.resolutionScale.toDouble())
+      put("shadowResolution", sanitized.shadowResolution)
+      put("anisotropy", sanitized.anisotropy)
+      put("bloomEnabled", sanitized.bloomEnabled)
+      put("volumetricBeamEnabled", sanitized.volumetricBeamEnabled)
+      put("reflectionsEnabled", sanitized.reflectionsEnabled)
+      put("sharpenAndChromaticEnabled", sanitized.sharpenAndChromaticEnabled)
+      put("filmGrainEnabled", sanitized.filmGrainEnabled)
+      put("exposure", sanitized.exposure.toDouble())
+      put("maxFps", sanitized.maxFps)
+      put("showFpsCounter", sanitized.showFpsCounter)
+    }.toString()
+
+  suspend fun updateGraphicsSettings(graphics: GraphicsSettings) {
+    val sanitized = sanitizeGraphics(graphics)
+    val encoded = encodeGraphics(sanitized)
+    context.dataStore.edit { prefs ->
+      prefs[Keys.GRAPHICS_JSON] = encoded
+      if (sanitized.preset != GraphicsQualityPreset.PERFORMANCE) {
+        prefs[Keys.PERFORMANCE_MODE] = false
+      } else {
+        prefs[Keys.PERFORMANCE_MODE] = true
+      }
+    }
   }
 
   suspend fun saveSoloRun(json: String) {
@@ -434,15 +502,15 @@ class SettingsRepository(private val context: Context) {
       val preset = GraphicsQualityPreset.fromName(obj.optString("preset"))
       GraphicsSettings(
         preset = preset,
-        resolutionScale = obj.optDouble("resolutionScale", 1.50).toFloat().coerceIn(0.65f, 2.50f),
-        shadowResolution = obj.optInt("shadowResolution", 2048).coerceIn(0, 4096),
-        anisotropy = obj.optInt("anisotropy", 16).coerceIn(1, 16),
+        resolutionScale = obj.optDouble("resolutionScale", 1.00).toFloat().coerceIn(0.50f, 2.50f),
+        shadowResolution = obj.optInt("shadowResolution", 1024).coerceIn(0, 4096),
+        anisotropy = obj.optInt("anisotropy", 4).coerceIn(1, 16),
         bloomEnabled = obj.optBoolean("bloomEnabled", true),
         volumetricBeamEnabled = obj.optBoolean("volumetricBeamEnabled", true),
         reflectionsEnabled = obj.optBoolean("reflectionsEnabled", true),
-        sharpenAndChromaticEnabled = obj.optBoolean("sharpenAndChromaticEnabled", true),
+        sharpenAndChromaticEnabled = obj.optBoolean("sharpenAndChromaticEnabled", false),
         filmGrainEnabled = obj.optBoolean("filmGrainEnabled", true),
-        exposure = obj.optDouble("exposure", 1.34).toFloat().coerceIn(0.85f, 1.75f),
+        exposure = obj.optDouble("exposure", 1.28).toFloat().coerceIn(0.85f, 1.75f),
         maxFps = obj.optInt("maxFps", 60).let { if (it in listOf(30, 60, 120)) it else 60 },
         showFpsCounter = obj.optBoolean("showFpsCounter", true),
       )
