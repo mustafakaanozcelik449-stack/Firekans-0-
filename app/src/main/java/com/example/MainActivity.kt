@@ -85,6 +85,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 
 private fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
   val listener = FirebaseAuth.AuthStateListener { auth -> trySend(auth.currentUser) }
@@ -115,9 +116,11 @@ class MainActivity : ComponentActivity() {
         val activeAchievementToast by
           gameViewModel.activeAchievementToast.collectAsStateWithLifecycle()
         val onlineUseFirebase by gameViewModel.onlineUseFirebase.collectAsStateWithLifecycle()
+        val firebaseAuth = remember { runCatching { Firebase.auth }.getOrNull() }
+        val firebaseUserFlow = remember(firebaseAuth) { firebaseAuth?.authStateFlow() ?: flowOf(null) }
         val firebaseUser by
-          Firebase.auth.authStateFlow().collectAsStateWithLifecycle(
-            initialValue = Firebase.auth.currentUser
+          firebaseUserFlow.collectAsStateWithLifecycle(
+            initialValue = firebaseAuth?.currentUser
           )
         val context = LocalContext.current
         val appScope = rememberCoroutineScope()
@@ -150,7 +153,7 @@ class MainActivity : ComponentActivity() {
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
-              gameViewModel.syncGoogleAccount(Firebase.auth.currentUser?.displayName)
+              gameViewModel.syncGoogleAccount(firebaseAuth?.currentUser?.displayName)
             },
             onUnauthenticated = {},
             scope = appScope,
@@ -258,7 +261,7 @@ class MainActivity : ComponentActivity() {
                         onRegister = gameViewModel::register,
                         onContinueAsGuest = gameViewModel::continueAsGuest,
                         onGoogleSignInSuccess = {
-                          gameViewModel.syncGoogleAccount(Firebase.auth.currentUser?.displayName)
+                          gameViewModel.syncGoogleAccount(firebaseAuth?.currentUser?.displayName)
                         },
                       )
                     } else {
@@ -271,7 +274,7 @@ class MainActivity : ComponentActivity() {
                           onlineUseFirebase = onlineUseFirebase,
                           onToggleOnlineUseFirebase = gameViewModel::setOnlineUseFirebase,
                           onGoogleSignInSuccess = {
-                            gameViewModel.syncGoogleAccount(Firebase.auth.currentUser?.displayName)
+                            gameViewModel.syncGoogleAccount(firebaseAuth?.currentUser?.displayName)
                           },
                           onRequestMicPermission = {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
