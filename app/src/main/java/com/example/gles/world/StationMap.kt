@@ -292,18 +292,18 @@ class StationWorldState(val seed: Int) {
     }
 
     val rawLights = listOf(
-      Triple(4.5f to 3.5f, 0x7effbe, Triple(7.4f, 21f, false to 0f)),
-      Triple(7.5f to 4.0f, 0x9ad8eb, Triple(5.0f, 16f, true to GlMath.HALF_PI)),
-      Triple(12.5f to 3.0f, 0xb0d8eb, Triple(4.6f, 16f, true to 0f)),
-      Triple(18.8f to 3.5f, 0x78c4ff, Triple(4.8f, 15f, false to GlMath.HALF_PI)),
-      Triple(4.5f to 8.5f, 0xd4e8f0, Triple(4.2f, 15f, true to 0f)),
-      Triple(11.0f to 8.5f, 0xd4e8f0, Triple(4.2f, 15f, false to 0f)),
-      Triple(17.5f to 8.5f, 0xffb76b, Triple(4.0f, 15f, true to 0f)),
-      Triple(3.5f to 13.0f, 0x6effb2, Triple(4.9f, 15f, false to GlMath.HALF_PI)),
-      Triple(10.5f to 13.0f, 0x78dcff, Triple(4.8f, 15f, false to 0f)),
-      Triple(17.5f to 13.0f, 0xffb347, Triple(5.2f, 16f, false to GlMath.HALF_PI)),
-      Triple(10.5f to 17.0f, 0xff5e52, Triple(5.0f, 15f, true to 0f)),
-      Triple(10.5f to 19.0f, 0x45ff94, Triple(5.4f, 12f, false to 0f)),
+      Triple(4.5f to 3.5f, 0x7effbe, Triple(4.8f, 15.5f, false to 0f)),
+      Triple(7.5f to 4.0f, 0x9ad8eb, Triple(3.1f, 11.5f, true to GlMath.HALF_PI)),
+      Triple(12.5f to 3.0f, 0xb0d8eb, Triple(2.6f, 11.0f, true to 0f)),
+      Triple(18.8f to 3.5f, 0x78c4ff, Triple(2.8f, 10.5f, false to GlMath.HALF_PI)),
+      Triple(4.5f to 8.5f, 0xd4e8f0, Triple(2.4f, 10.5f, true to 0f)),
+      Triple(11.0f to 8.5f, 0xd4e8f0, Triple(2.5f, 11.0f, false to 0f)),
+      Triple(17.5f to 8.5f, 0xffb76b, Triple(2.4f, 10.5f, true to 0f)),
+      Triple(3.5f to 13.0f, 0x6effb2, Triple(2.9f, 11.0f, false to GlMath.HALF_PI)),
+      Triple(10.5f to 13.0f, 0x78dcff, Triple(3.0f, 11.5f, false to 0f)),
+      Triple(17.5f to 13.0f, 0xffb347, Triple(3.2f, 12.0f, false to GlMath.HALF_PI)),
+      Triple(10.5f to 17.0f, 0xff5e52, Triple(2.8f, 11.0f, true to 0f)),
+      Triple(10.5f to 19.0f, 0x45ff94, Triple(3.4f, 10.0f, false to 0f)),
     )
     roomLights = rawLights.mapIndexed { idx, (pos, col, cfg) ->
       val wp = StationMap.gridToWorld(pos.first, pos.second)

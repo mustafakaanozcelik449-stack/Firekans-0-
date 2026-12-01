@@ -199,7 +199,6 @@ class ExampleRobolectricTest {
       )
       assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.KONGRE_KURSUSU })
       assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.KALEMLIK })
-      assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.UZUN_PARLAMENT })
       assertTrue(chaos.props.any { it.kind == com.example.gles.entities.ChaosPropKind.LGS_MAT_KITABI })
 
       var freezeCalls = 0

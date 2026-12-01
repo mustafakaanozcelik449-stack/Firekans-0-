@@ -47,6 +47,8 @@ class StationWorldRenderer(
 
   var pack: BunkerTexturePack? = null
     private set
+  var lowMemoryMode: Boolean = false
+    private set
   val stack = MatrixStack(32)
   private val viewMat = FloatArray(16)
   private val projMat = FloatArray(16)
@@ -139,6 +141,7 @@ class StationWorldRenderer(
     postFx.invalidateGl()
 
     val lowMem = settings.preset == GraphicsQualityPreset.PERFORMANCE || settings.preset == GraphicsQualityPreset.LOW
+    lowMemoryMode = lowMem
     pack = try {
       ProceduralTextures.createBunkerPack(textures, lowMem, settings.anisotropy)
     } catch (_: OutOfMemoryError) {
@@ -276,7 +279,7 @@ class StationWorldRenderer(
     }
 
     GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-    GLES30.glClearColor(0.015f, 0.022f, 0.028f, 1f)
+    GLES30.glClearColor(0.004f, 0.006f, 0.009f, 1f)
     GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
     val aspect = screenW.toFloat() / screenH.coerceAtLeast(1)
@@ -294,11 +297,11 @@ class StationWorldRenderer(
     prog.use()
     prog.setMat4("uViewProj", viewProjMat)
     prog.setVec3("uCameraPos", cam.pos.x, cam.pos.y, cam.pos.z)
-    prog.setVec3("uAmbientSky", 0.14f, 0.19f, 0.23f)
-    prog.setVec3("uAmbientGround", 0.05f, 0.06f, 0.07f)
-    prog.setVec3("uFogColor", 0.016f, 0.024f, 0.030f)
-    prog.setFloat("uFogDensity", if (settings.preset == GraphicsQualityPreset.PERFORMANCE) 0.062f else 0.048f)
-    prog.setFloat("uExposure", settings.exposure)
+    prog.setVec3("uAmbientSky", 0.032f, 0.044f, 0.056f)
+    prog.setVec3("uAmbientGround", 0.012f, 0.016f, 0.020f)
+    prog.setVec3("uFogColor", 0.004f, 0.007f, 0.010f)
+    prog.setFloat("uFogDensity", if (settings.preset == GraphicsQualityPreset.PERFORMANCE) 0.095f else 0.076f)
+    prog.setFloat("uExposure", settings.exposure * 0.85f)
 
     // Bind flashlight cookie on texture unit 2
     texPack.flashlightCookieTex.bind(2)
@@ -316,9 +319,9 @@ class StationWorldRenderer(
       prog.setInt("uFlashUvMode", 0)
     }
     prog.setFloat("uFlashIntensity", if (cam.flashlightOn) cam.flashlightIntensity else 0f)
-    prog.setFloat("uFlashCosInner", 0.92f)
-    prog.setFloat("uFlashCosOuter", 0.72f)
-    prog.setFloat("uFlashRange", 24f)
+    prog.setFloat("uFlashCosInner", 0.90f)
+    prog.setFloat("uFlashCosOuter", 0.68f)
+    prog.setFloat("uFlashRange", 26f)
 
     // Bind dynamic point lights
     val lightCount = activeLights.size.coerceAtMost(BunkerWorldShader.MAX_POINT_LIGHTS)
@@ -327,9 +330,9 @@ class StationWorldRenderer(
       pointPosArr[i * 3] = l.x
       pointPosArr[i * 3 + 1] = l.y
       pointPosArr[i * 3 + 2] = l.z
-      pointColArr[i * 3] = l.r * l.intensity * 0.45f
-      pointColArr[i * 3 + 1] = l.g * l.intensity * 0.45f
-      pointColArr[i * 3 + 2] = l.b * l.intensity * 0.45f
+      pointColArr[i * 3] = l.r * l.intensity * 0.25f
+      pointColArr[i * 3 + 1] = l.g * l.intensity * 0.25f
+      pointColArr[i * 3 + 2] = l.b * l.intensity * 0.25f
       pointRangeArr[i] = l.range
     }
     shader.setPointLights(pointPosArr, pointColArr, pointRangeArr, lightCount)
@@ -351,7 +354,7 @@ class StationWorldRenderer(
     GLES30.glDisable(GLES30.GL_BLEND)
 
     if (activePostFx) {
-      val vig = 0.25f + (1f - cam.sanityRatio) * 0.42f
+      val vig = 0.30f + (1f - cam.sanityRatio) * 0.42f
       postFx.renderToScreen(
         screenW = screenW,
         screenH = screenH,
@@ -387,7 +390,7 @@ class StationWorldRenderer(
         if (f > 0.6f) intens *= 0.18f
       }
       val c = Color3.fromHex(bh.colorHex)
-      activeLights.add(DynamicPointLight(bh.x, bh.y, bh.z, c.r, c.g, c.b, intens, 8.5f))
+      activeLights.add(DynamicPointLight(bh.x, bh.y, bh.z, c.r, c.g, c.b, intens, 6.4f))
     }
     for (k in state.keycards) {
       if (!k.collected) {
@@ -888,13 +891,13 @@ class StationWorldRenderer(
     if (settings.volumetricBeamEnabled) {
       state.roomLights.forEachIndexed { idx, rl ->
         if (idx % 2 == 0 || !rl.flicker) {
-          setMaterial(baseColorHex = rl.colorHex, alpha = 0.06f, unlit = true)
+          setMaterial(baseColorHex = rl.colorHex, alpha = 0.034f, unlit = true)
           stack.push()
           stack.translate(rl.x, StationMap.WALL_HEIGHT - 1.98f, rl.z)
           drawMesh(shaftMesh)
           stack.pop()
         }
-        setMaterial(diffuse = texPack.haloTex, baseColorHex = rl.colorHex, alpha = 0.40f, unlit = true)
+        setMaterial(diffuse = texPack.haloTex, baseColorHex = rl.colorHex, alpha = 0.22f, unlit = true)
         stack.push()
         stack.translate(rl.x, StationMap.WALL_HEIGHT - 0.50f, rl.z)
         stack.rotateY(GlMath.atan2Yaw(cam.pos.x - rl.x, cam.pos.z - rl.z))

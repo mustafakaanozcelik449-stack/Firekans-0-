@@ -21,7 +21,7 @@ enum class ChaosActorKind(
   val auraHex: Int,
   val lethalOrChaser: Boolean,
 ) {
-  SINEM("SİNEM", "Arkadaş Grubu VIP • Kaos Lideri", 0xff4081, false),
+  SINEK("DEV SİNEK", "VIZZZZ! Kalemlik Düşüren Uçan Sinek", 0x76ff03, false),
   OCU("ÖCÜ", "BÖÖ! Klasik Koridor Öcüsü", 0xffd600, true),
   KONGRE_BASKANI("KONGRE BAŞKANI", "Olağanüstü Oturum Delegesi", 0x2979ff, false),
   TUNG_SAHUR("TUNG TUNG SAHUR", "Sopalı Ahşap Efsane", 0xff9100, true),
@@ -37,7 +37,6 @@ enum class ChaosActorKind(
 enum class ChaosPropKind(val title: String, val subtitle: String, val actionLabel: String) {
   KONGRE_KURSUSU("Kongre Kürsüsü", "Yaratıkları oylamayla dondur!", "OYLA"),
   KALEMLIK("Kalemlik", "Çantaya al (Fırlatmalı Sersemletici)", "AL"),
-  UZUN_PARLAMENT("Uzun Parliament (1.8m)", "Efsanevi dev meme paketi!", "TEKMELE"),
   LGS_MAT_KITABI("LGS Matematik Kitabı", "Yeni Nesil Soru + LGS Denemesi!", "AÇ / AL"),
 }
 
@@ -156,19 +155,16 @@ class AbsurdChaosSystem(
 
     if (isHub) {
       props.add(ChaosProp("prop_kongre", ChaosPropKind.KONGRE_KURSUSU, -1.0f, -5.2f))
-      props.add(ChaosProp("prop_parlament", ChaosPropKind.UZUN_PARLAMENT, 3.2f, -1.8f))
       props.add(ChaosProp("prop_kalemlik_1", ChaosPropKind.KALEMLIK, -4.8f, 2.2f))
       props.add(ChaosProp("prop_lgs_1", ChaosPropKind.LGS_MAT_KITABI, 2.8f, 4.2f))
     } else {
       val kPos = StationMap.gridToWorld(10.5f, 8.0f)
-      val pPos = StationMap.gridToWorld(6.2f, 4.4f)
       val c1 = StationMap.gridToWorld(8.5f, 3.2f)
       val c2 = StationMap.gridToWorld(13.5f, 8.2f)
       val c3 = StationMap.gridToWorld(5.0f, 13.5f)
       val m1 = StationMap.gridToWorld(7.0f, 7.6f)
       val m2 = StationMap.gridToWorld(11.0f, 16.5f)
       props.add(ChaosProp("prop_kongre", ChaosPropKind.KONGRE_KURSUSU, kPos.x, kPos.z))
-      props.add(ChaosProp("prop_parlament", ChaosPropKind.UZUN_PARLAMENT, pPos.x, pPos.z))
       props.add(ChaosProp("prop_kalemlik_1", ChaosPropKind.KALEMLIK, c1.x, c1.z))
       props.add(ChaosProp("prop_kalemlik_2", ChaosPropKind.KALEMLIK, c2.x, c2.z))
       props.add(ChaosProp("prop_kalemlik_3", ChaosPropKind.KALEMLIK, c3.x, c3.z))
@@ -283,9 +279,9 @@ class AbsurdChaosSystem(
             sink.onChaosSound("kongre", a.x, a.z)
             sink.onChaosSubtitle("SCP-001 (KAPI BEKÇİSİ)", "KUTSAL ALEV KILICI YAKLAŞIYOR! 🔥", 0xff3d00, 2.8f)
           }
-          ChaosActorKind.SINEM -> {
-            sink.onChaosSound("diva", a.x, a.z)
-            sink.onChaosSubtitle("SİNEM", "Kankaa! Arkadaşlar bizi buraya koymuş, şoka bak! 💅", 0xff4081, 2.6f)
+          ChaosActorKind.SINEK -> {
+            sink.onChaosSound("lululu", a.x, a.z)
+            sink.onChaosSubtitle("DEV SİNEK", "VIZZZZZZ! Kulağının dibinde uçuyorum! 🪰", 0x76ff03, 2.4f)
           }
           ChaosActorKind.KONGRE_BASKANI -> {
             sink.onChaosSound("kongre", a.x, a.z)
@@ -307,7 +303,8 @@ class AbsurdChaosSystem(
         ChaosActorKind.LULULU -> 3.20f
         ChaosActorKind.OCU -> if (!isHub && distToPlayer < 9f && !hiding) 3.25f else 2.15f
         ChaosActorKind.SCP_001 -> 2.10f
-        ChaosActorKind.SINEM, ChaosActorKind.DIVA, ChaosActorKind.KONGRE_BASKANI, ChaosActorKind.LIRILI_LARILA -> 2.05f
+        ChaosActorKind.SINEK -> 3.45f
+        ChaosActorKind.DIVA, ChaosActorKind.KONGRE_BASKANI, ChaosActorKind.LIRILI_LARILA -> 2.05f
       }
 
       val chasingPlayer = !isHub && !hiding && (
@@ -398,6 +395,7 @@ class AbsurdChaosSystem(
         val actLabel = when (a.kind) {
           ChaosActorKind.DOKTOR -> "TEDAVİ OL"
           ChaosActorKind.KONGRE_BASKANI -> "OY VER"
+          ChaosActorKind.SINEK -> "KOVALA"
           else -> "KONUŞ"
         }
         prompt = NativeInteractPrompt(
@@ -432,13 +430,6 @@ class AbsurdChaosSystem(
           sink.onChaosSubtitle("KONGRE KÜRSÜSÜ", "OY BİRLİĞİYLE KARAR: Tüm canavarlar 5.5 saniye donduruldu!", 0x2979ff, 3.6f)
           sink.onChaosBanner("OLAĞANÜSTÜ KONGRE KARARI: YARATIKLAR DURDURULDU!", 3.2f)
         }
-        ChaosPropKind.UZUN_PARLAMENT -> {
-          prop.cooldownSec = 7.0f
-          sink.onChaosSound("diva", prop.x, prop.z)
-          sink.onChaosHeal(0f, 15f, fullStamina = true)
-          sink.onChaosShockwave(prop.x, prop.z, 0x1e88e5)
-          sink.onChaosBanner("UZUN PARLAMENT (1.8m) TEKMELENDİ! Nefes & Enerji %100!", 3.0f)
-        }
         ChaosPropKind.LGS_MAT_KITABI -> {
           prop.collected = true
           mathBookCount = (mathBookCount + 1).coerceAtMost(5)
@@ -451,11 +442,12 @@ class AbsurdChaosSystem(
     if (kind.startsWith("CHAOS_ACTOR:")) {
       val actor = actors.firstOrNull { it.id == targetId } ?: return false
       when (actor.kind) {
-        ChaosActorKind.SINEM -> {
-          sink.onChaosSound("diva", actor.x, actor.z)
-          sink.onChaosHeal(15f, 25f, true)
+        ChaosActorKind.SINEK -> {
+          sink.onChaosSound("quiz", actor.x, actor.z)
+          sink.onChaosHeal(10f, 15f, true)
           kalemlikCount = (kalemlikCount + 1).coerceAtMost(9)
-          sink.onChaosSubtitle("SİNEM", "Kanka hiç korkma, al bu Kalemlik'i! Diva enerjisiyle çıkıyoruz buradan! 💅✨", 0xff4081, 3.8f)
+          actor.stunTimer = 2.0f
+          sink.onChaosSubtitle("DEV SİNEK", "VIZZZ! Beni kovalarken 1 Kalemlik düşürdüm! 🪰", 0x76ff03, 3.2f)
         }
         ChaosActorKind.DOKTOR -> {
           sink.onChaosSound("doktor", actor.x, actor.z)
@@ -556,7 +548,7 @@ class AbsurdChaosSystem(
     if (!enabled) return
     for (a in actors) {
       if (a.kind == ChaosActorKind.DIVA || a.kind == ChaosActorKind.SCP_001 ||
-        a.kind == ChaosActorKind.SINEM || a.kind == ChaosActorKind.LULULU
+        a.kind == ChaosActorKind.SINEK || a.kind == ChaosActorKind.LULULU
       ) {
         val c = com.example.gles.core.Color3.fromHex(a.kind.auraHex)
         val intensity = if (a.kind == ChaosActorKind.SCP_001) 2.8f else 1.6f

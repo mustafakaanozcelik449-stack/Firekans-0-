@@ -271,10 +271,13 @@ void main() {
     // Hemisphere ambient
     float hemi = N.y * 0.5 + 0.5;
     vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi) * albedo.rgb;
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+    vec3 rimCol = mix(uAmbientSky * 1.15, uFlashColor * 0.16, clamp(uFlashIntensity * 0.12, 0.0, 1.0));
+    ambient += rimCol * fresnel * (0.28 + uMetallic * 0.35);
     totalLight += ambient;
 
-    float shininess = mix(96.0, 6.0, clamp(uRoughness, 0.05, 0.98));
-    float specScale = mix(0.18, 0.95, clamp(1.0 - uRoughness + uMetallic * 0.4, 0.0, 1.0));
+    float shininess = mix(110.0, 7.0, clamp(uRoughness, 0.05, 0.98));
+    float specScale = mix(0.22, 1.05, clamp(1.0 - uRoughness + uMetallic * 0.45, 0.0, 1.0));
 
     // Tactical Flashlight Spotlight + Optical Cookie
     float uvBoost = 0.0;
@@ -300,7 +303,7 @@ void main() {
           vec3 H = normalize(L + V);
           float spec = pow(max(dot(N, H), 0.0), shininess) * specScale;
           float fPower = uFlashIntensity * cone * att * cookie;
-          totalLight += uFlashColor * fPower * (albedo.rgb * ndotl + vec3(spec));
+          totalLight += uFlashColor * fPower * (albedo.rgb * ndotl + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65));
           if (uFlashUvMode == 1) {
             uvBoost = cone * att;
           }
@@ -321,7 +324,7 @@ void main() {
         float ndotl = max(dot(N, L), 0.0);
         vec3 H = normalize(L + V);
         float spec = pow(max(dot(N, H), 0.0), shininess) * specScale * 0.7;
-        totalLight += uPointColor[i] * att * (albedo.rgb * ndotl + vec3(spec));
+        totalLight += uPointColor[i] * att * (albedo.rgb * ndotl + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65) + fresnel * 0.09 * albedo.rgb);
       }
     }
 

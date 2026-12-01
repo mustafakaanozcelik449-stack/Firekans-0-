@@ -109,7 +109,7 @@ data class BunkerTexturePack(
 )
 
 object ProceduralTextures {
-  private fun heightToNormalBitmap(heightBmp: Bitmap, strength: Float): Bitmap {
+  fun heightToNormalBitmap(heightBmp: Bitmap, strength: Float): Bitmap {
     val w = heightBmp.width
     val h = heightBmp.height
     val src = IntArray(w * h)

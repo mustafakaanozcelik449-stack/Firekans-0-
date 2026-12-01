@@ -1,11 +1,14 @@
 package com.example.gles.entities
 
+import com.example.gles.core.CharacterTextures
 import com.example.gles.core.GlMath
 import com.example.gles.core.GlTexture
 import com.example.gles.core.GpuMesh
+import com.example.gles.core.MaterialTexPair
 import com.example.gles.core.MeshBuilders
 import com.example.gles.core.MeshRegistry
 import com.example.gles.core.ProceduralTextures
+import com.example.gles.core.SculptedMeshes
 import com.example.gles.core.TextureRegistry
 import com.example.gles.core.Vec3
 import com.example.gles.world.DoorEntity
@@ -26,12 +29,24 @@ import kotlin.math.sin
 class NpcGpuAssets(
   meshes: MeshRegistry,
   val textures: TextureRegistry,
+  val lowMemoryMode: Boolean = false,
 ) {
-  val unitBox: GpuMesh = meshes.track(MeshBuilders.createBox(1f, 1f, 1f))
-  val unitCyl: GpuMesh = meshes.track(MeshBuilders.createCylinder(1f, 1f, 1f, 12))
-  val unitSphere: GpuMesh = meshes.track(MeshBuilders.createSphere(1f, 12, 14))
-  val unitTorus: GpuMesh = meshes.track(MeshBuilders.createTorus(1f, 0.22f, 8, 16))
-  val bloodDisc: GpuMesh = meshes.track(MeshBuilders.createCircle(0.68f, 16))
+  private val texSize = if (lowMemoryMode) 256 else 512
+  private val aniso = if (lowMemoryMode) 2 else 4
+
+  val armorPair: MaterialTexPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+
+  val roundedBox: GpuMesh = meshes.track(SculptedMeshes.createRoundedBox(1f, 1f, 1f, power = 0.26f, rings = 10, sectors = 18))
+  val torsoMale: GpuMesh = meshes.track(SculptedMeshes.createHumanTorso(female = false))
+  val torsoFemale: GpuMesh = meshes.track(SculptedMeshes.createHumanTorso(female = true))
+  val vestMale: GpuMesh = meshes.track(SculptedMeshes.createTacticalVest(female = false))
+  val vestFemale: GpuMesh = meshes.track(SculptedMeshes.createTacticalVest(female = true))
+  val cranium: GpuMesh = meshes.track(SculptedMeshes.createHumanCranium())
+  val limb: GpuMesh = meshes.track(SculptedMeshes.createTaperedLimb(0.92f, 1.08f, 0.72f, sectors = 18))
+  val unitCyl: GpuMesh = meshes.track(MeshBuilders.createCylinder(1f, 1f, 1f, 18))
+  val unitSphere: GpuMesh = meshes.track(MeshBuilders.createSphere(1f, 16, 20))
+  val unitTorus: GpuMesh = meshes.track(MeshBuilders.createTorus(1f, 0.22f, 10, 20))
+  val bloodDisc: GpuMesh = meshes.track(MeshBuilders.createCircle(0.75f, 24))
 }
 
 class StationNpc(val spec: NpcSpec) {
@@ -81,10 +96,10 @@ class StationNpc(val spec: NpcSpec) {
   private var statusLightColorHex = spec.badgeHex
   private var statusLightIntensity = 2.25f
 
-  // Per-NPC procedural textures
-  private var coatTex: GlTexture? = null
-  private var vestTex: GlTexture? = null
-  private var skinTex: GlTexture? = null
+  // Per-NPC procedural diffuse + normal map textures
+  private var coatPair: MaterialTexPair? = null
+  private var vestPair: MaterialTexPair? = null
+  private var skinPair: MaterialTexPair? = null
   private var hairTex: GlTexture? = null
 
   init {
@@ -93,10 +108,12 @@ class StationNpc(val spec: NpcSpec) {
 
   fun initTextures(assets: NpcGpuAssets) {
     val t = assets.textures
-    coatTex = t.track(GlTexture(ProceduralTextures.createFabricBitmap(spec.coatColorHex, 0x263238), repeat = false))
-    vestTex = t.track(GlTexture(ProceduralTextures.createFabricBitmap(spec.accentColorHex, 0x12181d), repeat = false))
-    skinTex = t.track(GlTexture(ProceduralTextures.createHumanSkinBitmap(spec.skinHex, spec.skinShadeHex), repeat = false))
-    hairTex = t.track(GlTexture(ProceduralTextures.createHairBitmap(spec.hairColorHex), repeat = false))
+    val texSize = if (assets.lowMemoryMode) 128 else 256
+    val aniso = if (assets.lowMemoryMode) 2 else 4
+    coatPair = CharacterTextures.createTacticalSuitPair(t, spec.coatColorHex, 0x263238, size = texSize, anisotropy = aniso)
+    vestPair = CharacterTextures.createTacticalSuitPair(t, spec.accentColorHex, 0x12181d, size = texSize, anisotropy = aniso)
+    skinPair = CharacterTextures.createDetailedSkinPair(t, spec.skinHex, spec.skinShadeHex, size = texSize)
+    hairTex = t.track(GlTexture(ProceduralTextures.createHairBitmap(spec.hairColorHex), repeat = false, anisotropyLevel = aniso))
   }
 
   private fun applyPostureImmediate() {
@@ -388,9 +405,16 @@ class StationNpc(val spec: NpcSpec) {
   fun drawOpaque(renderer: StationWorldRenderer, assets: NpcGpuAssets) {
     val st = renderer.stack
     val isFemale = id == "npc_selin" || id == "npc_zeynep"
-    val chestW = if (isFemale) 0.185f else 0.215f
+    val chestW = if (isFemale) 0.190f else 0.222f
     val waistW = if (isFemale) 0.145f else 0.175f
     val hasWeapon = state == "FOLLOW" || state == "COMBAT" || sacrificeMode
+
+    val coatDiff = coatPair?.diffuse
+    val coatNorm = coatPair?.normal
+    val vestDiff = vestPair?.diffuse
+    val vestNorm = vestPair?.normal
+    val skinDiff = skinPair?.diffuse
+    val skinNorm = skinPair?.normal
 
     st.push()
     if (state == "FALLEN") {
@@ -403,7 +427,7 @@ class StationNpc(val spec: NpcSpec) {
       st.rotateY(baseYaw)
     }
 
-    // Legs (thigh + knee + shin + boot)
+    // Articulated anatomical legs (thigh + armored knee pad + calf + tactical boot)
     val hipY = if (seated) 0.34f else 0.86f
     for (side in intArrayOf(-1, 1)) {
       val hipRot = if (side < 0) leftLegHipX else rightLegHipX
@@ -413,189 +437,216 @@ class StationNpc(val spec: NpcSpec) {
       st.push()
       st.translate(side * 0.105f, hipY, 0f)
       st.rotateX(hipRot)
-      renderer.setMaterial(baseColorHex = 0x1a2229, roughness = 0.58f, metallic = 0.16f)
-      st.push(); st.translate(0f, -0.22f, 0f); st.scale(0.075f, 0.44f, 0.075f); renderer.drawMesh(assets.unitCyl); st.pop()
+      renderer.setMaterial(diffuse = coatDiff, normal = coatNorm, baseColorHex = 0x26323d, roughness = 0.62f, metallic = 0.14f)
+      st.push(); st.scale(0.072f, 0.072f, 0.072f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, -0.22f, 0f); st.scale(0.082f, 0.44f, 0.086f); renderer.drawMesh(assets.limb); st.pop()
 
       st.push()
       st.translate(0f, -0.43f, 0f)
       st.rotateX(kneeRot)
-      renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.4f, metallic = 0.25f)
-      st.push(); st.scale(0.062f, 0.062f, 0.062f); renderer.drawMesh(assets.unitSphere); st.pop()
-      renderer.setMaterial(baseColorHex = if (bandaged) 0xd8d2c6 else 0x1a2229, roughness = if (bandaged) 0.88f else 0.58f)
-      st.push(); st.translate(0f, -0.21f, 0f); st.scale(0.058f, 0.42f, 0.058f); renderer.drawMesh(assets.unitCyl); st.pop()
-      // Boot
-      renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.4f, metallic = 0.25f)
-      st.push(); st.translate(0f, -0.40f, 0.035f); st.scale(0.105f, 0.085f, 0.21f); renderer.drawMesh(assets.unitBox); st.pop()
-      st.push(); st.translate(0f, -0.405f, 0.125f); st.scale(0.051f, 0.039f, 0.062f); renderer.drawMesh(assets.unitSphere); st.pop()
+      // Knee joint & protective tactical knee pad
+      renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.38f, metallic = 0.32f)
+      st.push(); st.scale(0.064f, 0.064f, 0.064f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, 0.01f, 0.06f); st.scale(0.11f, 0.11f, 0.06f); renderer.drawMesh(assets.roundedBox); st.pop()
+
+      renderer.setMaterial(
+        diffuse = if (bandaged) null else coatDiff,
+        normal = if (bandaged) null else coatNorm,
+        baseColorHex = if (bandaged) 0xd8d2c6 else 0x26323d,
+        roughness = if (bandaged) 0.88f else 0.60f,
+      )
+      st.push(); st.translate(0f, -0.21f, 0f); st.scale(0.064f, 0.42f, 0.068f); renderer.drawMesh(assets.limb); st.pop()
+
+      // Sculpted tactical boot (ankle cuff, sole, toe cap)
+      renderer.setMaterial(baseColorHex = 0x12171d, roughness = 0.36f, metallic = 0.28f)
+      st.push(); st.translate(0f, -0.35f, 0f); st.scale(0.068f, 0.09f, 0.072f); renderer.drawMesh(assets.unitCyl); st.pop()
+      st.push(); st.translate(0f, -0.405f, 0.032f); st.scale(0.112f, 0.082f, 0.20f); renderer.drawMesh(assets.roundedBox); st.pop()
+      st.push(); st.translate(0f, -0.415f, 0.118f); st.scale(0.054f, 0.038f, 0.068f); renderer.drawMesh(assets.unitSphere); st.pop()
       st.pop()
       st.pop()
     }
 
-    // Torso
+    // Sculpted Torso + Tactical Vest + Harness + Utility Belt + Collar
     st.push()
     st.translate(0f, torsoY, 0f)
     st.rotateY(torsoYaw)
     st.rotateX(torsoPitch)
     st.scale(1f, torsoScaleY, 1f)
 
-    // Coat + Vest + Belt + Collar + Badge + Beacon
-    renderer.setMaterial(diffuse = coatTex, roughness = 0.78f, metallic = 0.05f)
-    st.push(); st.scale(chestW * 2.15f, 0.76f, chestW * 1.48f); renderer.drawMesh(assets.unitBox); st.pop()
-    renderer.setMaterial(diffuse = vestTex, roughness = 0.56f, metallic = 0.14f)
-    st.push(); st.translate(0f, 0.08f, 0.014f); st.scale(chestW * 2.0f, 0.50f, chestW * 1.52f); renderer.drawMesh(assets.unitBox); st.pop()
+    renderer.setMaterial(diffuse = coatDiff, normal = coatNorm, roughness = 0.72f, metallic = 0.08f)
+    renderer.drawMesh(if (isFemale) assets.torsoFemale else assets.torsoMale)
 
-    renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.4f, metallic = 0.25f)
-    st.push(); st.translate(0f, -0.26f, 0f); st.scale(waistW * 2.4f, 0.068f, waistW * 1.65f); renderer.drawMesh(assets.unitBox); st.pop()
-    renderer.setMaterial(baseColorHex = 0x90a4ae, metallic = 0.82f, roughness = 0.25f)
-    st.push(); st.translate(0f, -0.26f, waistW * 0.86f); st.scale(0.065f, 0.055f, 0.03f); renderer.drawMesh(assets.unitBox); st.pop()
+    renderer.setMaterial(diffuse = vestDiff, normal = vestNorm, roughness = 0.50f, metallic = 0.20f)
+    st.push(); st.translate(0f, 0.07f, 0.008f); renderer.drawMesh(if (isFemale) assets.vestFemale else assets.vestMale); st.pop()
 
-    renderer.setMaterial(diffuse = vestTex, roughness = 0.56f)
-    st.push(); st.translate(0f, 0.36f, 0f); st.rotateX(GlMath.HALF_PI); st.scale(0.098f, 0.098f, 0.12f); renderer.drawMesh(assets.unitTorus); st.pop()
+    // Shoulder harness straps & chest pouch
+    renderer.setMaterial(baseColorHex = 0x141b22, roughness = 0.48f, metallic = 0.25f)
+    for (sx in floatArrayOf(-0.105f, 0.105f)) {
+      st.push(); st.translate(sx, 0.18f, 0.01f); st.scale(0.052f, 0.34f, 0.24f); renderer.drawMesh(assets.roundedBox); st.pop()
+    }
+    st.push(); st.translate(-0.085f, 0.02f, 0.155f); st.scale(0.095f, 0.11f, 0.045f); renderer.drawMesh(assets.roundedBox); st.pop()
+
+    // Belt + metallic buckle + hip pouches
+    renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.38f, metallic = 0.30f)
+    st.push(); st.translate(0f, -0.255f, 0f); st.scale(waistW * 2.38f, 0.068f, waistW * 1.62f); renderer.drawMesh(assets.roundedBox); st.pop()
+    st.push(); st.translate(-waistW * 1.12f, -0.265f, 0.02f); st.scale(0.065f, 0.11f, 0.095f); renderer.drawMesh(assets.roundedBox); st.pop()
+    st.push(); st.translate(waistW * 1.12f, -0.265f, 0.02f); st.scale(0.065f, 0.11f, 0.095f); renderer.drawMesh(assets.roundedBox); st.pop()
+    renderer.setMaterial(baseColorHex = 0x9fb2bd, metallic = 0.85f, roughness = 0.22f)
+    st.push(); st.translate(0f, -0.255f, waistW * 0.82f); st.scale(0.072f, 0.056f, 0.028f); renderer.drawMesh(assets.roundedBox); st.pop()
+
+    // Collar
+    renderer.setMaterial(diffuse = vestDiff, normal = vestNorm, roughness = 0.56f)
+    st.push(); st.translate(0f, 0.365f, 0f); st.rotateX(GlMath.HALF_PI); st.scale(0.096f, 0.096f, 0.12f); renderer.drawMesh(assets.unitTorus); st.pop()
 
     if (spec.stethoscope) {
-      renderer.setMaterial(baseColorHex = 0x182026, roughness = 0.45f)
+      renderer.setMaterial(baseColorHex = 0x182026, roughness = 0.42f)
       st.push(); st.translate(0f, 0.34f, 0.04f); st.rotateX(PI.toFloat() * 0.46f); st.scale(0.105f, 0.105f, 0.05f); renderer.drawMesh(assets.unitTorus); st.pop()
-      renderer.setMaterial(baseColorHex = 0xb0bec5, metallic = 0.88f, roughness = 0.22f)
-      st.push(); st.translate(-0.075f, 0.16f, 0.16f); st.rotateX(GlMath.HALF_PI); st.scale(0.024f, 0.012f, 0.024f); renderer.drawMesh(assets.unitCyl); st.pop()
+      renderer.setMaterial(baseColorHex = 0xb0bec5, metallic = 0.88f, roughness = 0.20f)
+      st.push(); st.translate(-0.075f, 0.16f, 0.165f); st.rotateX(GlMath.HALF_PI); st.scale(0.026f, 0.014f, 0.026f); renderer.drawMesh(assets.unitCyl); st.pop()
     }
 
     // ID Badge + Glowing Shoulder Transponder
-    renderer.setMaterial(baseColorHex = 0xeceff1, roughness = 0.35f)
-    st.push(); st.translate(0.095f, 0.16f, 0.155f); st.scale(0.085f, 0.058f, 0.014f); renderer.drawMesh(assets.unitBox); st.pop()
+    renderer.setMaterial(baseColorHex = 0xeceff1, roughness = 0.32f)
+    st.push(); st.translate(0.095f, 0.16f, 0.155f); st.scale(0.086f, 0.060f, 0.016f); renderer.drawMesh(assets.roundedBox); st.pop()
     renderer.setMaterial(baseColorHex = spec.badgeHex, emissiveHex = spec.badgeHex, emissiveIntensity = 1.6f, unlit = true)
-    st.push(); st.translate(0.095f, 0.182f, 0.157f); st.scale(0.085f, 0.018f, 0.016f); renderer.drawMesh(assets.unitBox); st.pop()
+    st.push(); st.translate(0.095f, 0.184f, 0.158f); st.scale(0.086f, 0.018f, 0.016f); renderer.drawMesh(assets.roundedBox); st.pop()
     st.push(); st.translate(-0.20f, 0.33f, 0.05f); st.scale(0.028f, 0.028f, 0.028f); renderer.drawMesh(assets.unitSphere); st.pop()
 
     // Neck
-    renderer.setMaterial(diffuse = skinTex, roughness = 0.48f)
-    st.push(); st.translate(0f, 0.41f, 0f); st.scale(0.058f, 0.15f, 0.058f); renderer.drawMesh(assets.unitCyl); st.pop()
+    renderer.setMaterial(diffuse = skinDiff, normal = skinNorm, roughness = 0.44f)
+    st.push(); st.translate(0f, 0.415f, 0f); st.scale(0.058f, 0.155f, 0.058f); renderer.drawMesh(assets.limb); st.pop()
 
-    // Head
+    // Sculpted Head + Cranium + Cheekbones + Nose + Ears + Facial Rig
     st.push()
     st.translate(0f, 0.56f, 0.01f)
     st.rotateY(headYaw)
     st.rotateX(headPitch)
 
-    renderer.setMaterial(diffuse = skinTex, roughness = 0.48f)
-    st.push(); st.scale(0.125f, 0.153f, 0.136f); renderer.drawMesh(assets.unitSphere); st.pop()
-    st.push(); st.translate(-0.062f, -0.012f, 0.092f); st.scale(0.052f, 0.052f, 0.052f); renderer.drawMesh(assets.unitSphere); st.pop()
-    st.push(); st.translate(0.062f, -0.012f, 0.092f); st.scale(0.052f, 0.052f, 0.052f); renderer.drawMesh(assets.unitSphere); st.pop()
-    st.push(); st.translate(0f, 0.008f, 0.132f); st.rotateX(-0.28f); st.scale(0.014f, 0.054f, 0.014f); renderer.drawMesh(assets.unitCyl); st.pop()
-    st.push(); st.translate(0f, -0.016f, 0.144f); st.scale(0.016f, 0.016f, 0.016f); renderer.drawMesh(assets.unitSphere); st.pop()
-    for (ex in floatArrayOf(-0.126f, 0.126f)) {
-      st.push(); st.translate(ex, 0.005f, -0.005f); st.scale(0.012f, 0.032f, 0.020f); renderer.drawMesh(assets.unitSphere); st.pop()
+    renderer.setMaterial(diffuse = skinDiff, normal = skinNorm, roughness = 0.44f)
+    renderer.drawMesh(assets.cranium)
+    st.push(); st.translate(-0.056f, -0.010f, 0.088f); st.scale(0.048f, 0.044f, 0.048f); renderer.drawMesh(assets.unitSphere); st.pop()
+    st.push(); st.translate(0.056f, -0.010f, 0.088f); st.scale(0.048f, 0.044f, 0.048f); renderer.drawMesh(assets.unitSphere); st.pop()
+    // Nose bridge + tip
+    st.push(); st.translate(0f, 0.010f, 0.126f); st.rotateX(-0.28f); st.scale(0.015f, 0.052f, 0.016f); renderer.drawMesh(assets.limb); st.pop()
+    st.push(); st.translate(0f, -0.014f, 0.140f); st.scale(0.016f, 0.015f, 0.016f); renderer.drawMesh(assets.unitSphere); st.pop()
+    for (ex in floatArrayOf(-0.118f, 0.118f)) {
+      st.push(); st.translate(ex, 0.005f, -0.005f); st.scale(0.014f, 0.032f, 0.022f); renderer.drawMesh(assets.unitSphere); st.pop()
     }
 
-    // Eyes, pupils, eyelids & brows
+    // Eyes, pupils, eyelids & sculpted brows
     for (side in intArrayOf(-1, 1)) {
-      val ex = side * 0.044f
-      renderer.setMaterial(baseColorHex = 0xf6f6f2, roughness = 0.18f)
-      st.push(); st.translate(ex, 0.036f, 0.118f); st.scale(0.020f, 0.020f, 0.020f); renderer.drawMesh(assets.unitSphere); st.pop()
+      val ex = side * 0.042f
+      renderer.setMaterial(baseColorHex = 0xf6f6f2, roughness = 0.16f)
+      st.push(); st.translate(ex, 0.036f, 0.112f); st.scale(0.020f, 0.020f, 0.020f); renderer.drawMesh(assets.unitSphere); st.pop()
       renderer.setMaterial(baseColorHex = spec.eyeColorHex, unlit = true)
-      st.push(); st.translate(ex, 0.036f, 0.136f); st.scale(0.011f, 0.011f, 0.004f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(ex, 0.036f, 0.130f); st.scale(0.011f, 0.011f, 0.005f); renderer.drawMesh(assets.unitSphere); st.pop()
       renderer.setMaterial(baseColorHex = 0x050708, unlit = true)
-      st.push(); st.translate(ex, 0.036f, 0.138f); st.scale(0.0055f, 0.0055f, 0.004f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(ex, 0.036f, 0.132f); st.scale(0.0055f, 0.0055f, 0.004f); renderer.drawMesh(assets.unitSphere); st.pop()
 
-      // Eyelid
-      renderer.setMaterial(diffuse = skinTex, roughness = 0.48f)
-      st.push(); st.translate(ex, 0.046f - blinkAmt * 0.008f, 0.122f); st.scale(0.022f, 0.006f + blinkAmt * 0.018f, 0.020f); renderer.drawMesh(assets.unitSphere); st.pop()
+      renderer.setMaterial(diffuse = skinDiff, normal = skinNorm, roughness = 0.44f)
+      st.push(); st.translate(ex, 0.046f - blinkAmt * 0.008f, 0.116f); st.scale(0.022f, 0.006f + blinkAmt * 0.018f, 0.020f); renderer.drawMesh(assets.unitSphere); st.pop()
 
-      // Brow
       renderer.setMaterial(diffuse = hairTex, roughness = 0.72f)
-      st.push(); st.translate(ex, 0.066f + browLift, 0.128f); st.rotateZ(if (side < 0) 0.08f else -0.08f); st.scale(0.044f, 0.009f, 0.016f); renderer.drawMesh(assets.unitBox); st.pop()
+      st.push(); st.translate(ex, 0.064f + browLift, 0.120f); st.rotateZ(if (side < 0) 0.08f else -0.08f); st.scale(0.042f, 0.010f, 0.016f); renderer.drawMesh(assets.roundedBox); st.pop()
     }
 
     if (spec.glasses) {
-      renderer.setMaterial(baseColorHex = 0x12161a, metallic = 0.75f, roughness = 0.25f)
-      for (gx in floatArrayOf(-0.044f, 0.044f)) {
-        st.push(); st.translate(gx, 0.036f, 0.142f); st.scale(0.026f, 0.026f, 0.012f); renderer.drawMesh(assets.unitTorus); st.pop()
+      renderer.setMaterial(baseColorHex = 0x12161a, metallic = 0.80f, roughness = 0.22f)
+      for (gx in floatArrayOf(-0.042f, 0.042f)) {
+        st.push(); st.translate(gx, 0.036f, 0.138f); st.scale(0.026f, 0.026f, 0.012f); renderer.drawMesh(assets.unitTorus); st.pop()
       }
-      st.push(); st.translate(0f, 0.039f, 0.143f); st.scale(0.038f, 0.004f, 0.004f); renderer.drawMesh(assets.unitBox); st.pop()
+      st.push(); st.translate(0f, 0.039f, 0.139f); st.scale(0.036f, 0.005f, 0.005f); renderer.drawMesh(assets.roundedBox); st.pop()
     }
 
-    // Jaw, lips, optional beard & lowered respirator collar
+    // Jaw, lips, optional sculpted beard & lowered respirator collar
     st.push()
-    st.translate(0f, -0.038f - jawDrop, 0.025f)
-    renderer.setMaterial(diffuse = skinTex, roughness = 0.48f)
-    st.push(); st.translate(0f, -0.034f, 0.048f); st.scale(0.058f, 0.062f, 0.065f); renderer.drawMesh(assets.unitSphere); st.pop()
-    renderer.setMaterial(baseColorHex = if (isFemale) 0x9e5854 else 0x8d574c, roughness = 0.45f)
-    st.push(); st.translate(0f, -0.006f, 0.108f); st.scale(0.042f, 0.008f, 0.016f); renderer.drawMesh(assets.unitBox); st.pop()
-    st.push(); st.translate(0f, -0.017f, 0.106f); st.scale(0.038f, 0.009f, 0.016f); renderer.drawMesh(assets.unitBox); st.pop()
+    st.translate(0f, -0.036f - jawDrop, 0.024f)
+    renderer.setMaterial(diffuse = skinDiff, normal = skinNorm, roughness = 0.44f)
+    st.push(); st.translate(0f, -0.032f, 0.046f); st.scale(0.056f, 0.060f, 0.062f); renderer.drawMesh(assets.unitSphere); st.pop()
+    renderer.setMaterial(baseColorHex = if (isFemale) 0x9e5854 else 0x8d574c, roughness = 0.42f)
+    st.push(); st.translate(0f, -0.006f, 0.104f); st.scale(0.042f, 0.009f, 0.016f); renderer.drawMesh(assets.roundedBox); st.pop()
+    st.push(); st.translate(0f, -0.017f, 0.102f); st.scale(0.038f, 0.010f, 0.016f); renderer.drawMesh(assets.roundedBox); st.pop()
     if (spec.beard) {
       renderer.setMaterial(diffuse = hairTex, roughness = 0.75f)
-      st.push(); st.translate(0f, -0.042f, 0.054f); st.scale(0.062f, 0.056f, 0.064f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, -0.040f, 0.052f); st.scale(0.062f, 0.058f, 0.064f); renderer.drawMesh(assets.unitSphere); st.pop()
     }
-    renderer.setMaterial(diffuse = vestTex, roughness = 0.6f)
+    renderer.setMaterial(diffuse = vestDiff, normal = vestNorm, roughness = 0.58f)
     st.push(); st.translate(0f, -0.064f, 0.02f); st.rotateX(PI.toFloat() * 0.48f); st.scale(0.068f, 0.068f, 0.08f); renderer.drawMesh(assets.unitTorus); st.pop()
     st.pop() // jaw
 
-    // Helmet or Hair
+    // Tactical Helmet with Headlamp & Rim OR Hair
     if (spec.helmet) {
-      renderer.setMaterial(baseColorHex = 0x1a2229, metallic = 0.35f, roughness = 0.45f)
-      st.push(); st.translate(0f, 0.055f, -0.005f); st.scale(0.152f, 0.115f, 0.152f); renderer.drawMesh(assets.unitSphere); st.pop()
-      renderer.setMaterial(baseColorHex = 0xbfefff, emissiveHex = 0xbfefff, emissiveIntensity = 1.8f, unlit = true)
-      st.push(); st.translate(0f, 0.105f, 0.142f); st.scale(0.055f, 0.028f, 0.035f); renderer.drawMesh(assets.unitBox); st.pop()
+      renderer.setMaterial(diffuse = assets.armorPair.diffuse, normal = assets.armorPair.normal, baseColorHex = 0x3b4852, metallic = 0.55f, roughness = 0.34f)
+      st.push(); st.translate(0f, 0.052f, -0.006f); st.scale(0.148f, 0.118f, 0.156f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, 0.015f, -0.01f); st.rotateX(GlMath.HALF_PI); st.scale(0.132f, 0.140f, 0.08f); renderer.drawMesh(assets.unitTorus); st.pop()
+      renderer.setMaterial(baseColorHex = 0xbfefff, emissiveHex = 0xbfefff, emissiveIntensity = 1.9f, unlit = true)
+      st.push(); st.translate(0f, 0.104f, 0.138f); st.scale(0.062f, 0.030f, 0.034f); renderer.drawMesh(assets.roundedBox); st.pop()
     } else {
       renderer.setMaterial(diffuse = hairTex, roughness = 0.72f)
-      st.push(); st.translate(0f, 0.055f, -0.015f); st.scale(0.135f, 0.118f, 0.142f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, 0.055f, -0.016f); st.scale(0.134f, 0.120f, 0.142f); renderer.drawMesh(assets.unitSphere); st.pop()
       if (spec.hairStyle == "BUN") {
-        st.push(); st.translate(0f, 0.055f, -0.155f); st.scale(0.062f, 0.062f, 0.062f); renderer.drawMesh(assets.unitSphere); st.pop()
+        st.push(); st.translate(0f, 0.055f, -0.152f); st.scale(0.062f, 0.062f, 0.062f); renderer.drawMesh(assets.unitSphere); st.pop()
       } else if (spec.hairStyle == "BOB") {
-        for (hx in floatArrayOf(-0.105f, 0.105f)) {
-          st.push(); st.translate(hx, -0.035f, -0.02f); st.scale(0.034f, 0.18f, 0.034f); renderer.drawMesh(assets.unitCyl); st.pop()
+        for (hx in floatArrayOf(-0.102f, 0.102f)) {
+          st.push(); st.translate(hx, -0.032f, -0.018f); st.scale(0.036f, 0.185f, 0.042f); renderer.drawMesh(assets.limb); st.pop()
         }
-        st.push(); st.translate(0f, -0.04f, -0.115f); st.scale(0.19f, 0.18f, 0.075f); renderer.drawMesh(assets.unitBox); st.pop()
+        st.push(); st.translate(0f, -0.038f, -0.110f); st.scale(0.185f, 0.175f, 0.075f); renderer.drawMesh(assets.roundedBox); st.pop()
       }
       if (spec.bandaged) {
         renderer.setMaterial(baseColorHex = 0xd8d2c6, roughness = 0.88f)
-        st.push(); st.translate(0f, 0.075f, 0f); st.rotateZ(0.08f); st.scale(0.147f, 0.045f, 0.147f); renderer.drawMesh(assets.unitCyl); st.pop()
+        st.push(); st.translate(0f, 0.075f, 0f); st.rotateZ(0.08f); st.scale(0.146f, 0.046f, 0.146f); renderer.drawMesh(assets.unitCyl); st.pop()
       }
       if (spec.headset) {
-        renderer.setMaterial(baseColorHex = 0x1a2229, metallic = 0.5f)
-        st.push(); st.translate(0.132f, 0.005f, 0.005f); st.rotateZ(GlMath.HALF_PI); st.scale(0.022f, 0.02f, 0.022f); renderer.drawMesh(assets.unitCyl); st.pop()
-        st.push(); st.translate(0.12f, -0.028f, 0.065f); st.rotateX(GlMath.HALF_PI); st.scale(0.005f, 0.12f, 0.005f); renderer.drawMesh(assets.unitCyl); st.pop()
+        renderer.setMaterial(baseColorHex = 0x1a2229, metallic = 0.55f, roughness = 0.3f)
+        st.push(); st.translate(0.126f, 0.005f, 0.005f); st.rotateZ(GlMath.HALF_PI); st.scale(0.024f, 0.022f, 0.024f); renderer.drawMesh(assets.unitCyl); st.pop()
+        st.push(); st.translate(0.114f, -0.028f, 0.065f); st.rotateX(GlMath.HALF_PI); st.scale(0.006f, 0.12f, 0.006f); renderer.drawMesh(assets.unitCyl); st.pop()
       }
     }
     st.pop() // head
 
-    // Arms + Idle Props / Combat Weapon
+    // Articulated Arms + Gloved Hands + Props / Multi-part Weapons
     for (side in intArrayOf(-1, 1)) {
       val sRotX = if (side < 0) leftShoulderX else rightShoulderX
       val sRotZ = if (side < 0) leftShoulderZ else 0f
       val eRotX = if (side < 0) leftElbowX else rightElbowX
 
       st.push()
-      st.translate(side * (chestW + 0.038f), 0.28f, 0f)
+      st.translate(side * (chestW + 0.034f), 0.27f, 0f)
       st.rotateZ(sRotZ)
       st.rotateX(sRotX)
 
-      renderer.setMaterial(diffuse = coatTex, roughness = 0.78f)
-      st.push(); st.scale(0.058f, 0.058f, 0.058f); renderer.drawMesh(assets.unitSphere); st.pop()
-      st.push(); st.translate(0f, -0.135f, 0f); st.scale(0.048f, 0.27f, 0.048f); renderer.drawMesh(assets.unitCyl); st.pop()
+      renderer.setMaterial(diffuse = coatDiff, normal = coatNorm, roughness = 0.72f)
+      st.push(); st.scale(0.062f, 0.062f, 0.062f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, -0.135f, 0f); st.scale(0.052f, 0.27f, 0.052f); renderer.drawMesh(assets.limb); st.pop()
 
       st.push()
       st.translate(0f, -0.27f, 0f)
       st.rotateX(eRotX)
-      renderer.setMaterial(diffuse = coatTex, roughness = 0.78f)
-      st.push(); st.translate(0f, -0.13f, 0f); st.scale(0.040f, 0.26f, 0.040f); renderer.drawMesh(assets.unitCyl); st.pop()
-      renderer.setMaterial(diffuse = skinTex, roughness = 0.48f)
-      st.push(); st.translate(0f, -0.275f, 0f); st.scale(0.058f, 0.078f, 0.046f); renderer.drawMesh(assets.unitBox); st.pop()
-      renderer.setMaterial(baseColorHex = 0x1a2229, roughness = 0.58f)
-      st.push(); st.translate(0f, -0.263f, 0f); st.scale(0.062f, 0.052f, 0.052f); renderer.drawMesh(assets.unitBox); st.pop()
+      renderer.setMaterial(diffuse = coatDiff, normal = coatNorm, roughness = 0.72f)
+      st.push(); st.scale(0.046f, 0.046f, 0.046f); renderer.drawMesh(assets.unitSphere); st.pop()
+      st.push(); st.translate(0f, -0.13f, 0f); st.scale(0.044f, 0.26f, 0.044f); renderer.drawMesh(assets.limb); st.pop()
 
-      // Props / Weapon attached to forearm
+      // Gloved wrist cuff + palm + articulated fingers
+      renderer.setMaterial(baseColorHex = 0x1a2229, roughness = 0.54f, metallic = 0.2f)
+      st.push(); st.translate(0f, -0.258f, 0f); st.scale(0.060f, 0.052f, 0.050f); renderer.drawMesh(assets.roundedBox); st.pop()
+      renderer.setMaterial(diffuse = skinDiff, normal = skinNorm, roughness = 0.46f)
+      st.push(); st.translate(0f, -0.285f, 0.008f); st.scale(0.056f, 0.070f, 0.042f); renderer.drawMesh(assets.roundedBox); st.pop()
+      for (fi in -1..1) {
+        st.push(); st.translate(fi * 0.015f, -0.328f, 0.014f); st.rotateX(0.25f); st.scale(0.009f, 0.045f, 0.009f); renderer.drawMesh(assets.limb); st.pop()
+      }
+
       if (!hasWeapon) {
         if (side > 0 && (spec.propType == "TABLET" || spec.propType == "PAD")) {
           val padHex = if (spec.propType == "PAD") 0x00e5ff else 0x39ff88
-          renderer.setMaterial(baseColorHex = 0x1a2229)
-          st.push(); st.translate(0f, -0.31f, 0.09f); st.scale(0.18f, 0.018f, 0.24f); renderer.drawMesh(assets.unitBox); st.pop()
+          renderer.setMaterial(baseColorHex = 0x1a2229, metallic = 0.6f, roughness = 0.3f)
+          st.push(); st.translate(0f, -0.31f, 0.09f); st.scale(0.18f, 0.018f, 0.24f); renderer.drawMesh(assets.roundedBox); st.pop()
           renderer.setMaterial(baseColorHex = padHex, emissiveHex = padHex, emissiveIntensity = 1.6f, unlit = true)
-          st.push(); st.translate(0f, -0.299f, 0.09f); st.scale(0.15f, 0.005f, 0.20f); renderer.drawMesh(assets.unitBox); st.pop()
+          st.push(); st.translate(0f, -0.299f, 0.09f); st.scale(0.15f, 0.006f, 0.20f); renderer.drawMesh(assets.roundedBox); st.pop()
         } else if (side < 0 && spec.propType == "FLARE") {
           renderer.setMaterial(baseColorHex = 0xff5722, emissiveHex = 0xff3d00, emissiveIntensity = 1.5f)
           st.push(); st.translate(0f, -0.29f, 0.08f); st.rotateX(GlMath.HALF_PI); st.scale(0.022f, 0.22f, 0.022f); renderer.drawMesh(assets.unitCyl); st.pop()
         } else if (side > 0 && spec.propType == "BATON") {
-          renderer.setMaterial(baseColorHex = 0x1c2833, metallic = 0.8f, roughness = 0.2f)
+          renderer.setMaterial(baseColorHex = 0x1c2833, metallic = 0.84f, roughness = 0.20f)
           st.push(); st.translate(0f, -0.30f, 0.14f); st.rotateX(PI.toFloat() / 2.2f); st.scale(0.022f, 0.36f, 0.022f); renderer.drawMesh(assets.unitCyl); st.pop()
           renderer.setMaterial(baseColorHex = 0x00e5ff, emissiveHex = 0x00e5ff, emissiveIntensity = 1.8f, unlit = true)
           st.push(); st.translate(0f, -0.33f, 0.31f); st.scale(0.028f, 0.028f, 0.028f); renderer.drawMesh(assets.unitSphere); st.pop()
@@ -603,12 +654,14 @@ class StationNpc(val spec: NpcSpec) {
       } else if (side > 0) {
         val isCarbine = spec.weaponType == "TACTICAL_CARBINE"
         renderer.setMaterial(baseColorHex = 0x161e26, metallic = 0.85f, roughness = 0.25f)
-        st.push(); st.translate(0f, -0.28f, 0.14f); st.scale(0.055f, 0.085f, if (isCarbine) 0.42f else 0.26f); renderer.drawMesh(assets.unitBox); st.pop()
+        // Receiver + stock/grip + magazine + barrel + optic
+        st.push(); st.translate(0f, -0.275f, 0.14f); st.scale(0.056f, 0.082f, if (isCarbine) 0.42f else 0.25f); renderer.drawMesh(assets.roundedBox); st.pop()
+        st.push(); st.translate(0f, -0.33f, 0.14f); st.rotateX(-0.2f); st.scale(0.034f, 0.095f, 0.05f); renderer.drawMesh(assets.roundedBox); st.pop()
         st.push(); st.translate(0f, -0.265f, if (isCarbine) 0.42f else 0.30f); st.rotateX(GlMath.HALF_PI); st.scale(0.017f, if (isCarbine) 0.32f else 0.18f, 0.017f); renderer.drawMesh(assets.unitCyl); st.pop()
         renderer.setMaterial(baseColorHex = spec.weaponColorHex, emissiveHex = spec.weaponColorHex, emissiveIntensity = 1.9f, unlit = true)
-        st.push(); st.translate(0f, -0.25f, 0.20f); st.scale(0.062f, 0.024f, 0.14f); renderer.drawMesh(assets.unitBox); st.pop()
+        st.push(); st.translate(0f, -0.228f, 0.18f); st.scale(0.044f, 0.024f, 0.12f); renderer.drawMesh(assets.roundedBox); st.pop()
         if (muzzleFlashTimer > 0f) {
-          st.push(); st.translate(0f, -0.265f, if (isCarbine) 0.59f else 0.41f); st.scale(0.055f, 0.055f, 0.055f); renderer.drawMesh(assets.unitSphere); st.pop()
+          st.push(); st.translate(0f, -0.265f, if (isCarbine) 0.59f else 0.41f); st.scale(0.065f, 0.065f, 0.065f); renderer.drawMesh(assets.unitSphere); st.pop()
         }
       }
 
@@ -627,7 +680,7 @@ class NpcSystem(private val worldState: StationWorldState) {
     private set
 
   fun initGl(renderer: StationWorldRenderer) {
-    val a = NpcGpuAssets(renderer.meshes, renderer.textures)
+    val a = NpcGpuAssets(renderer.meshes, renderer.textures, renderer.lowMemoryMode)
     assets = a
     for (npc in npcs) {
       npc.initTextures(a)
@@ -654,23 +707,53 @@ class NpcSystem(private val worldState: StationWorldState) {
       npc.drawOpaque(renderer, a)
     }
 
-    // Fallen Guard Prop in Karantina Koğuşu
+    // Articulated Fallen Guard Prop (Onur) in Karantina Koğuşu
     val st = renderer.stack
     val fg = worldState.fallenGuardPos
     st.push()
     st.translate(fg.x, 0f, fg.z)
     st.rotateY(0.7f)
 
-    renderer.setMaterial(baseColorHex = 0x1d2730, roughness = 0.42f, metallic = 0.65f)
-    st.push(); st.translate(0f, 0.14f, 0f); st.scale(0.46f, 0.24f, 0.68f); renderer.drawMesh(a.unitBox); st.pop()
-    st.push(); st.translate(-0.04f, 0.18f, 0.44f); st.scale(0.165f, 0.165f, 0.165f); renderer.drawMesh(a.unitSphere); st.pop()
-    renderer.setMaterial(baseColorHex = 0xff3b30, emissiveHex = 0xff3b30, emissiveIntensity = 1.6f, unlit = true)
-    st.push(); st.translate(-0.04f, 0.21f, 0.56f); st.scale(0.20f, 0.06f, 0.07f); renderer.drawMesh(a.unitBox); st.pop()
+    // Torso & Tactical Riot Vest lying prone/sideways
+    st.push()
+    st.translate(0f, 0.15f, 0f)
+    st.rotateZ(0.24f)
+    st.rotateX(-GlMath.HALF_PI + 0.12f)
+    renderer.setMaterial(diffuse = a.armorPair.diffuse, normal = a.armorPair.normal, baseColorHex = 0x2a3844, roughness = 0.45f, metallic = 0.55f)
+    renderer.drawMesh(a.torsoMale)
+    st.push(); st.translate(0f, 0.06f, 0.01f); renderer.drawMesh(a.vestMale); st.pop()
+    // Shoulder pauldrons
+    for (sx in floatArrayOf(-0.24f, 0.24f)) {
+      st.push(); st.translate(sx, 0.24f, 0f); st.scale(0.085f, 0.095f, 0.095f); renderer.drawMesh(a.unitSphere); st.pop()
+    }
+    // Helmet & SOS Visor
+    st.push()
+    st.translate(-0.04f, 0.54f, 0.02f)
+    renderer.drawMesh(a.cranium)
+    st.push(); st.translate(0f, 0.04f, -0.01f); st.scale(0.148f, 0.122f, 0.155f); renderer.drawMesh(a.unitSphere); st.pop()
+    renderer.setMaterial(baseColorHex = 0xff3b30, emissiveHex = 0xff3b30, emissiveIntensity = 1.7f, unlit = true)
+    st.push(); st.translate(0f, 0.03f, 0.132f); st.scale(0.16f, 0.048f, 0.055f); renderer.drawMesh(a.roundedBox); st.pop()
+    st.pop()
+    st.pop()
 
-    renderer.setMaterial(baseColorHex = 0x26323d, roughness = 0.85f)
-    st.push(); st.translate(-0.14f, 0.09f, -0.66f); st.rotateZ(0.18f); st.rotateX(GlMath.HALF_PI); st.scale(0.08f, 0.78f, 0.08f); renderer.drawMesh(a.unitCyl); st.pop()
-    st.push(); st.translate(0.16f, 0.09f, -0.64f); st.rotateZ(-0.26f); st.rotateX(GlMath.HALF_PI); st.scale(0.08f, 0.78f, 0.08f); renderer.drawMesh(a.unitCyl); st.pop()
-    st.push(); st.translate(0.36f, 0.08f, 0.24f); st.rotateZ(-0.65f); st.rotateX(GlMath.HALF_PI); st.scale(0.055f, 0.56f, 0.055f); renderer.drawMesh(a.unitCyl); st.pop()
+    // Articulated fallen legs & heavy boots
+    renderer.setMaterial(diffuse = a.armorPair.diffuse, normal = a.armorPair.normal, baseColorHex = 0x26323d, roughness = 0.72f)
+    for (side in intArrayOf(-1, 1)) {
+      st.push()
+      st.translate(side * 0.13f, 0.085f, -0.35f)
+      st.rotateY(side * -0.14f)
+      st.rotateX(GlMath.HALF_PI)
+      st.push(); st.translate(0f, -0.18f, 0f); st.scale(0.085f, 0.44f, 0.085f); renderer.drawMesh(a.limb); st.pop()
+      st.push(); st.translate(0f, -0.58f, 0f); st.scale(0.068f, 0.42f, 0.068f); renderer.drawMesh(a.limb); st.pop()
+      renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.35f, metallic = 0.35f)
+      st.push(); st.translate(0f, -0.80f, 0.04f); st.scale(0.115f, 0.09f, 0.21f); renderer.drawMesh(a.roundedBox); st.pop()
+      st.pop()
+    }
+    // Fallen outstretched arm + dropped tactical carbine
+    renderer.setMaterial(diffuse = a.armorPair.diffuse, normal = a.armorPair.normal, baseColorHex = 0x26323d, roughness = 0.65f)
+    st.push(); st.translate(0.34f, 0.08f, 0.24f); st.rotateZ(-0.62f); st.rotateX(GlMath.HALF_PI); st.scale(0.055f, 0.52f, 0.055f); renderer.drawMesh(a.limb); st.pop()
+    renderer.setMaterial(baseColorHex = 0x161e26, metallic = 0.85f, roughness = 0.25f)
+    st.push(); st.translate(0.54f, 0.045f, 0.56f); st.rotateY(0.55f); st.scale(0.055f, 0.08f, 0.46f); renderer.drawMesh(a.roundedBox); st.pop()
     st.pop()
   }
 

@@ -509,13 +509,13 @@ class NativeGameEngine(
 
     glRenderer.onInitExtraGl = { renderer ->
       if (!disposed) {
-        remoteRenderer.initGl(renderer.meshes)
-        chaosRenderer.initGl(renderer.meshes)
+        remoteRenderer.initGl(renderer)
+        chaosRenderer.initGl(renderer)
         if (hubState == null) {
           monsters.initGl(renderer)
           npcSystem.initGl(renderer)
           particles.initGl(renderer)
-          viewModel.initGl(renderer.meshes)
+          viewModel.initGl(renderer)
           if (!emittersRegistered) {
             emittersRegistered = true
             for (sv in worldState.steamVentCoords) particles.registerSteamVent(sv.x, sv.y, sv.z, sv.colorHex)
@@ -1285,7 +1285,7 @@ class NativeGameEngine(
 
     cam.flashlightOn = flashlightOn && hidingLocker == null && battery > 0.1f
     cam.uvMode = uvMode
-    cam.flashlightIntensity = (if (uvMode) 3.8f else 4.9f) * lowBattBlink
+    cam.flashlightIntensity = (if (uvMode) 4.8f else 6.0f) * lowBattBlink
     cam.damageFlash = damageFlash
     cam.sanityRatio = (sanity / 100f).coerceIn(0f, 1f)
   }

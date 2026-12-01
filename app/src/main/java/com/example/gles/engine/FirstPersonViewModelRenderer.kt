@@ -1,28 +1,33 @@
 package com.example.gles.engine
 
 import android.opengl.GLES30
+import com.example.gles.core.CharacterTextures
 import com.example.gles.core.GlMath
 import com.example.gles.core.GpuMesh
+import com.example.gles.core.MaterialTexPair
 import com.example.gles.core.MeshBuilders
-import com.example.gles.core.MeshRegistry
+import com.example.gles.core.SculptedMeshes
 import com.example.gles.world.StationWorldRenderer
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * First-person tactical gloved sleeve + metallic flashlight body + lens + Fresnel-style
+ * First-person tactical gloved sleeve + knurled metallic flashlight body + lens + Fresnel-style
  * volumetric cone, plus the left reaching hand & held keycard used during interactions.
  */
 class FirstPersonViewModelRenderer {
 
   private lateinit var sleeveMesh: GpuMesh
   private lateinit var barrelMesh: GpuMesh
+  private lateinit var gripRingMesh: GpuMesh
   private lateinit var bezelMesh: GpuMesh
   private lateinit var lensMesh: GpuMesh
   private lateinit var beamConeMesh: GpuMesh
   private lateinit var palmMesh: GpuMesh
   private lateinit var fingerMesh: GpuMesh
   private lateinit var cardMesh: GpuMesh
+  private lateinit var suitPair: MaterialTexPair
+  private lateinit var metalPair: MaterialTexPair
 
   // Left reaching arm animation state
   var reachKind: String = "GRAB"
@@ -35,15 +40,24 @@ class FirstPersonViewModelRenderer {
   private var reachApexFired: Boolean = false
   private var reachOnApex: (() -> Unit)? = null
 
-  fun initGl(meshes: MeshRegistry) {
-    sleeveMesh = meshes.track(MeshBuilders.createCylinder(0.036f, 0.044f, 0.24f, 10))
-    barrelMesh = meshes.track(MeshBuilders.createCylinder(0.030f, 0.034f, 0.22f, 12))
-    bezelMesh = meshes.track(MeshBuilders.createCylinder(0.042f, 0.032f, 0.05f, 12))
-    lensMesh = meshes.track(MeshBuilders.createCircle(0.034f, 14))
-    beamConeMesh = meshes.track(MeshBuilders.createCylinder(0.02f, 0.95f, 4.4f, 20, openEnded = true))
-    palmMesh = meshes.track(MeshBuilders.createBox(0.078f, 0.032f, 0.11f))
-    fingerMesh = meshes.track(MeshBuilders.createCylinder(0.0085f, 0.007f, 0.085f, 6))
-    cardMesh = meshes.track(MeshBuilders.createBox(0.068f, 0.006f, 0.10f))
+  fun initGl(renderer: StationWorldRenderer) {
+    val meshes = renderer.meshes
+    val textures = renderer.textures
+    val texSize = if (renderer.lowMemoryMode) 128 else 256
+    val aniso = if (renderer.lowMemoryMode) 2 else 4
+
+    suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x1c242b, 0x0e1318, size = texSize, anisotropy = aniso)
+    metalPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+
+    sleeveMesh = meshes.track(SculptedMeshes.createTaperedLimb(0.95f, 1.06f, 0.78f, sectors = 20))
+    barrelMesh = meshes.track(MeshBuilders.createCylinder(0.030f, 0.035f, 0.22f, 22))
+    gripRingMesh = meshes.track(MeshBuilders.createTorus(0.034f, 0.0045f, 8, 20))
+    bezelMesh = meshes.track(MeshBuilders.createCylinder(0.044f, 0.033f, 0.055f, 22))
+    lensMesh = meshes.track(MeshBuilders.createCircle(0.035f, 22))
+    beamConeMesh = meshes.track(MeshBuilders.createCylinder(0.02f, 0.95f, 4.4f, 22, openEnded = true))
+    palmMesh = meshes.track(SculptedMeshes.createRoundedBox(0.078f, 0.032f, 0.11f, power = 0.34f, rings = 8, sectors = 16))
+    fingerMesh = meshes.track(SculptedMeshes.createTaperedLimb(0.0092f, 0.0096f, 0.0068f, sectors = 12))
+    cardMesh = meshes.track(SculptedMeshes.createRoundedBox(0.068f, 0.006f, 0.10f, power = 0.22f, rings = 6, sectors = 12))
   }
 
   fun triggerReach(kind: String = "GRAB", cardLevel: Int = 0, onApex: (() -> Unit)? = null) {
@@ -122,25 +136,45 @@ class FirstPersonViewModelRenderer {
       st.rotateX(handDeltaPitch * 0.85f + idleTilt)
       st.rotateZ(-handDeltaYaw * 0.45f)
 
-      // Gloved sleeve
-      renderer.setMaterial(baseColorHex = 0x1c2228, roughness = 0.78f, metallic = 0.05f)
+      // Gloved sleeve + wrist cuff + gloved palm & wrapped fingers gripping flashlight
+      renderer.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = 0x1c242b, roughness = 0.70f, metallic = 0.08f)
       st.push()
-      st.translate(0.02f, -0.02f, 0.12f)
+      st.translate(0.022f, -0.024f, 0.14f)
       st.rotateX(GlMath.HALF_PI)
+      st.scale(0.042f, 0.25f, 0.042f)
       renderer.drawMesh(sleeveMesh)
       st.pop()
 
-      // Metallic flashlight barrel + flared bezel
-      renderer.setMaterial(baseColorHex = 0x2b353f, metallic = 0.92f, roughness = 0.22f)
+      renderer.setMaterial(baseColorHex = 0x12171d, roughness = 0.52f, metallic = 0.18f)
+      st.push(); st.translate(0.018f, -0.014f, 0.005f); st.scale(0.82f, 1.05f, 0.65f); renderer.drawMesh(palmMesh); st.pop()
+      for (fi in 0 until 3) {
+        st.push()
+        st.translate(-0.022f, -0.008f, -0.035f + fi * 0.024f)
+        st.rotateZ(1.15f)
+        st.scale(1f, 0.072f, 1f)
+        renderer.drawMesh(fingerMesh)
+        st.pop()
+      }
+
+      // Metallic flashlight barrel + knurled grip rings + flared bezel
+      renderer.setMaterial(diffuse = metalPair.diffuse, normal = metalPair.normal, baseColorHex = 0x2f3a46, metallic = 0.90f, roughness = 0.22f)
       st.push()
       st.rotateX(GlMath.HALF_PI)
       renderer.drawMesh(barrelMesh)
       st.pop()
+      for (rz in floatArrayOf(-0.045f, -0.015f, 0.015f, 0.045f)) {
+        st.push(); st.translate(0f, 0f, rz); renderer.drawMesh(gripRingMesh); st.pop()
+      }
       st.push()
       st.translate(0f, 0f, -0.11f)
       st.rotateX(GlMath.HALF_PI)
       renderer.drawMesh(bezelMesh)
       st.pop()
+
+      // Tactical side mode indicator LED
+      val switchHex = if (!flashlightOn) 0x332222 else if (uvMode) 0xb388ff else 0x39ff88
+      renderer.setMaterial(baseColorHex = switchHex, emissiveHex = switchHex, emissiveIntensity = if (flashlightOn) 1.6f else 0.25f, unlit = flashlightOn)
+      st.push(); st.translate(0f, 0.034f, -0.055f); st.scale(0.16f, 0.22f, 0.18f); renderer.drawMesh(cardMesh); st.pop()
 
       // Glowing lens disc
       val lensColor = when {
@@ -155,7 +189,7 @@ class FirstPersonViewModelRenderer {
         unlit = flashlightOn,
       )
       st.push()
-      st.translate(0f, 0f, -0.136f)
+      st.translate(0f, 0f, -0.138f)
       st.rotateY(PI.toFloat())
       renderer.drawMesh(lensMesh)
       st.pop()
@@ -177,12 +211,14 @@ class FirstPersonViewModelRenderer {
       st.rotateX(if (reachKind == "DOOR") -0.18f * ext else 0.12f * ext)
       st.rotateZ(if (reachKind == "DOOR" || reachKind == "LOCKER") -0.45f * ext else -0.12f * ext)
 
-      renderer.setMaterial(baseColorHex = 0x1c2228, roughness = 0.78f)
+      renderer.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = 0x1c242b, roughness = 0.70f)
       st.push()
       st.translate(0f, -0.02f, 0.17f)
       st.rotateX(GlMath.HALF_PI)
+      st.scale(0.042f, 0.25f, 0.042f)
       renderer.drawMesh(sleeveMesh)
       st.pop()
+      renderer.setMaterial(baseColorHex = 0x141a20, roughness = 0.52f)
       st.push()
       st.translate(0f, -0.015f, -0.05f)
       renderer.drawMesh(palmMesh)
@@ -191,6 +227,7 @@ class FirstPersonViewModelRenderer {
         st.push()
         st.translate(f * 0.0095f, -0.022f, -0.135f)
         st.rotateX(PI.toFloat() * 0.44f)
+        st.scale(1f, 0.088f, 1f)
         renderer.drawMesh(fingerMesh)
         st.pop()
       }

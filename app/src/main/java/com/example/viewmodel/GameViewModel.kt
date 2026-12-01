@@ -300,8 +300,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     leaveSession()
   }
 
+  private fun isFirebaseAuthenticated(): Boolean =
+    runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+
   fun startQuickMatch() {
-    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
+    val useFirebase = _onlineUseFirebase.value && isFirebaseAuthenticated()
     launchSession(
       mode = GameMode.QUICK_MATCH,
       role = RoomRole.CLIENT,
@@ -315,7 +318,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun createPrivateRoom() {
-    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
+    val useFirebase = _onlineUseFirebase.value && isFirebaseAuthenticated()
     val code = Random.nextInt(1000, 10000).toString()
     launchSession(
       mode = GameMode.CREATE_ROOM,
@@ -332,7 +335,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   fun joinPrivateRoom(rawCode: String) {
     val cleanCode = rawCode.filter { it.isDigit() }.take(4)
     if (cleanCode.length != 4) return
-    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
+    val useFirebase = _onlineUseFirebase.value && isFirebaseAuthenticated()
     launchSession(
       mode = GameMode.JOIN_ROOM,
       role = RoomRole.CLIENT,
@@ -346,7 +349,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun startElevatorHub() {
-    val useFirebase = _onlineUseFirebase.value && Firebase.auth.currentUser != null
+    val useFirebase = _onlineUseFirebase.value && isFirebaseAuthenticated()
     launchSession(
       mode = GameMode.ELEVATOR_HUB,
       role = RoomRole.CLIENT,

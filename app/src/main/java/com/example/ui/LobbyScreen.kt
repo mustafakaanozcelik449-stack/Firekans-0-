@@ -498,11 +498,6 @@ fun LobbyScreen(
                 }
               }
 
-              AbsurdModeToggleCard(
-                enabled = settings.absurdMode,
-                onToggle = { onAbsurdModeChange(!settings.absurdMode) },
-              )
-
               OutlinedButton(
                 onClick = { showAchievementsDialog = true },
                 border = BorderStroke(1.dp, BioAmber.copy(alpha = 0.65f)),
@@ -571,6 +566,11 @@ fun LobbyScreen(
             DifficultySelectorCard(
               difficulty = settings.difficulty,
               onSelectDifficulty = onDifficultyChange,
+            )
+
+            AbsurdModeToggleCard(
+              enabled = settings.absurdMode,
+              onToggle = { onAbsurdModeChange(!settings.absurdMode) },
             )
 
             settings.savedRun?.let { saved ->
@@ -672,6 +672,10 @@ fun LobbyScreen(
             difficulty = settings.difficulty,
             onSelectDifficulty = onDifficultyChange,
           )
+          AbsurdModeToggleCard(
+            enabled = settings.absurdMode,
+            onToggle = { onAbsurdModeChange(!settings.absurdMode) },
+          )
           settings.savedRun?.let { saved ->
             SavedRunCard(
               saved = saved,
@@ -761,10 +765,6 @@ fun LobbyScreen(
               Text(if (isPerfPortrait) "AKTİF" else "KAPALI", style = MaterialTheme.typography.labelSmall, color = if (isPerfPortrait) PhosphorGreen else TelemetryMuted)
             }
           }
-          AbsurdModeToggleCard(
-            enabled = settings.absurdMode,
-            onToggle = { onAbsurdModeChange(!settings.absurdMode) },
-          )
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1322,7 +1322,7 @@ private fun AbsurdModeToggleCard(
             fontWeight = FontWeight.Bold,
           )
           Text(
-            text = "Sinem, Öcü, Kongre, Tung Tung Sahur, Kalemlik, Lirilì Larilà, Horor Böceği & Doktor, Diva, Lülülü, Uzun Parliament, LGS Mat Kitabı, SCP-096, SCP-001",
+            text = "Sinek, Öcü, Kongre, Tung Tung Sahur, Kalemlik, Lirilì Larilà, Horor Böceği & Doktor, Diva, Lülülü, LGS Mat Kitabı, SCP-096, SCP-001",
             style = MaterialTheme.typography.labelSmall,
             color = if (enabled) Color.White.copy(alpha = 0.88f) else TelemetryMuted,
             maxLines = 2,
@@ -1331,19 +1331,10 @@ private fun AbsurdModeToggleCard(
         }
       }
       Spacer(Modifier.width(8.dp))
-      Surface(
-        color = if (enabled) chaosMagenta else ObsidianBunker,
-        shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, if (enabled) chaosGold else BunkerBorder),
-      ) {
-        Text(
-          text = if (enabled) "AÇIK" else "KAPALI",
-          style = MaterialTheme.typography.labelSmall,
-          fontWeight = FontWeight.Bold,
-          color = if (enabled) Color.White else TelemetryMuted,
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-      }
+      Switch(
+        checked = enabled,
+        onCheckedChange = { onToggle() },
+      )
     }
   }
 }

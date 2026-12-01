@@ -1,19 +1,23 @@
 package com.example.gles.engine
 
 import android.opengl.GLES30
+import com.example.gles.core.CharacterTextures
 import com.example.gles.core.GlMath
 import com.example.gles.core.GpuMesh
+import com.example.gles.core.MaterialTexPair
 import com.example.gles.core.MeshBuilders
-import com.example.gles.core.MeshRegistry
+import com.example.gles.core.SculptedMeshes
 import com.example.gles.entities.BaseMonster
 import com.example.gles.world.StationMap
 import com.example.gles.world.StationWorldRenderer
 import com.example.gles.world.StationWorldState
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 data class RemoteAvatarState(
   val id: String,
@@ -35,16 +39,40 @@ data class RemoteAvatarState(
 )
 
 class RemotePlayerGlRenderer {
-  private lateinit var bodyMesh: GpuMesh
-  private lateinit var headMesh: GpuMesh
-  private lateinit var visorMesh: GpuMesh
+  private lateinit var torsoMesh: GpuMesh
+  private lateinit var vestMesh: GpuMesh
+  private lateinit var craniumMesh: GpuMesh
+  private lateinit var limbMesh: GpuMesh
+  private lateinit var roundedBox: GpuMesh
+  private lateinit var sphereMesh: GpuMesh
+  private lateinit var cylMesh: GpuMesh
+  private lateinit var torusMesh: GpuMesh
   private lateinit var coneMesh: GpuMesh
+  private lateinit var suitPair: MaterialTexPair
+  private lateinit var armorPair: MaterialTexPair
 
-  fun initGl(meshes: MeshRegistry) {
-    bodyMesh = meshes.track(MeshBuilders.createCapsule(0.24f, 0.96f, 6, 10))
-    headMesh = meshes.track(MeshBuilders.createSphere(0.18f, 8, 10))
-    visorMesh = meshes.track(MeshBuilders.createBox(0.24f, 0.08f, 0.12f))
-    coneMesh = meshes.track(MeshBuilders.createCylinder(0.02f, 0.85f, 3.8f, 14, openEnded = true))
+  private val prevPositions = HashMap<String, Pair<Float, Float>>()
+  private val stridePhases = HashMap<String, Float>()
+  private val accentPalette = intArrayOf(0x00e5ff, 0x39ff88, 0xffab00, 0xff5252, 0x448aff, 0xb388ff)
+
+  fun initGl(renderer: StationWorldRenderer) {
+    val meshes = renderer.meshes
+    val textures = renderer.textures
+    val texSize = if (renderer.lowMemoryMode) 128 else 256
+    val aniso = if (renderer.lowMemoryMode) 2 else 4
+
+    suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x263844, 0x101820, size = texSize, anisotropy = aniso)
+    armorPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+
+    torsoMesh = meshes.track(SculptedMeshes.createHumanTorso(female = false))
+    vestMesh = meshes.track(SculptedMeshes.createTacticalVest(female = false))
+    craniumMesh = meshes.track(SculptedMeshes.createHumanCranium())
+    limbMesh = meshes.track(SculptedMeshes.createTaperedLimb(0.92f, 1.08f, 0.72f, sectors = 18))
+    roundedBox = meshes.track(SculptedMeshes.createRoundedBox(1f, 1f, 1f, power = 0.25f, rings = 10, sectors = 18))
+    sphereMesh = meshes.track(MeshBuilders.createSphere(1f, 14, 18))
+    cylMesh = meshes.track(MeshBuilders.createCylinder(1f, 1f, 1f, 16))
+    torusMesh = meshes.track(MeshBuilders.createTorus(1f, 0.22f, 8, 18))
+    coneMesh = meshes.track(MeshBuilders.createCylinder(0.02f, 0.85f, 3.8f, 18, openEnded = true))
   }
 
   fun drawOpaque(renderer: StationWorldRenderer, remotes: Collection<RemoteAvatarState>) {
@@ -52,23 +80,129 @@ class RemotePlayerGlRenderer {
     val st = renderer.stack
     for (r in remotes) {
       if (!r.alive || r.hiding) continue
-      val scaleY = if (r.crouching) 0.66f else 1.0f
+
+      val prev = prevPositions[r.id]
+      val moveDist = if (prev != null) hypot(r.x - prev.first, r.z - prev.second) else 0f
+      prevPositions[r.id] = r.x to r.z
+      val moving = moveDist > 0.002f
+      val nextPhase = (stridePhases[r.id] ?: 0f) + if (moving) (if (r.sprinting) 0.28f else 0.16f) else 0f
+      stridePhases[r.id] = nextPhase
+      val stride = if (moving) sin(nextPhase) * (if (r.sprinting) 0.58f else 0.40f) else 0f
+
+      val scaleY = if (r.crouching) 0.70f else 1.0f
+      val accentHex = accentPalette[abs(r.id.hashCode()) % accentPalette.size]
+      val visorHex = if (r.uvMode) 0xa864ff else 0x56e0c8
+
       st.push()
       st.translate(r.x, 0f, r.z)
       st.rotateY(r.yaw)
       st.scale(1f, scaleY, 1f)
 
-      renderer.setMaterial(baseColorHex = 0x263844, roughness = 0.65f, metallic = 0.25f)
-      st.push(); st.translate(0f, 0.92f, 0f); renderer.drawMesh(bodyMesh); st.pop()
+      // Articulated legs + knee pads + tactical boots (facing -Z)
+      for (side in intArrayOf(-1, 1)) {
+        val hipRot = stride * side
+        val kneeRot = -max(0f, -hipRot * 0.85f)
+        st.push()
+        st.translate(side * 0.105f, 0.86f, 0f)
+        st.rotateX(hipRot)
+        renderer.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = 0x263844, roughness = 0.60f, metallic = 0.16f)
+        st.push(); st.scale(0.072f, 0.072f, 0.072f); renderer.drawMesh(sphereMesh); st.pop()
+        st.push(); st.translate(0f, -0.22f, 0f); st.scale(0.082f, 0.44f, 0.086f); renderer.drawMesh(limbMesh); st.pop()
 
-      renderer.setMaterial(baseColorHex = 0x1d262f, roughness = 0.45f, metallic = 0.4f)
-      st.push(); st.translate(0f, 1.56f, 0f); renderer.drawMesh(headMesh); st.pop()
+        st.push()
+        st.translate(0f, -0.43f, 0f)
+        st.rotateX(kneeRot)
+        renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.36f, metallic = 0.35f)
+        st.push(); st.scale(0.064f, 0.064f, 0.064f); renderer.drawMesh(sphereMesh); st.pop()
+        st.push(); st.translate(0f, 0.01f, -0.06f); st.scale(0.11f, 0.11f, 0.06f); renderer.drawMesh(roundedBox); st.pop()
 
-      val visorHex = if (r.uvMode) 0xa864ff else 0x56e0c8
-      renderer.setMaterial(baseColorHex = visorHex, emissiveHex = visorHex, emissiveIntensity = 1.8f, unlit = true)
-      st.push(); st.translate(0f, 1.58f, -0.15f); renderer.drawMesh(visorMesh); st.pop()
+        renderer.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = 0x263844, roughness = 0.60f)
+        st.push(); st.translate(0f, -0.21f, 0f); st.scale(0.064f, 0.42f, 0.068f); renderer.drawMesh(limbMesh); st.pop()
 
-      st.pop()
+        renderer.setMaterial(baseColorHex = 0x12171d, roughness = 0.34f, metallic = 0.30f)
+        st.push(); st.translate(0f, -0.405f, -0.032f); st.scale(0.112f, 0.082f, 0.20f); renderer.drawMesh(roundedBox); st.pop()
+        st.push(); st.translate(0f, -0.415f, -0.118f); st.scale(0.054f, 0.038f, 0.068f); renderer.drawMesh(sphereMesh); st.pop()
+        st.pop()
+        st.pop()
+      }
+
+      // Sculpted torso + tactical vest + backpack + belt
+      st.push()
+      st.translate(0f, 1.24f + abs(stride) * 0.03f, 0f)
+      st.rotateY(kotlin.math.PI.toFloat()) // orient createHumanTorso/Cranium (+Z front) to remote player -Z forward
+
+      renderer.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = 0x263844, roughness = 0.64f, metallic = 0.14f)
+      renderer.drawMesh(torsoMesh)
+      renderer.setMaterial(diffuse = armorPair.diffuse, normal = armorPair.normal, baseColorHex = 0x2a3945, roughness = 0.44f, metallic = 0.45f)
+      st.push(); st.translate(0f, 0.07f, 0.008f); renderer.drawMesh(vestMesh); st.pop()
+
+      // Tactical backpack + per-player beacon stripe
+      renderer.setMaterial(baseColorHex = 0x182028, roughness = 0.52f, metallic = 0.28f)
+      st.push(); st.translate(0f, 0.06f, -0.19f); st.scale(0.28f, 0.38f, 0.15f); renderer.drawMesh(roundedBox); st.pop()
+      renderer.setMaterial(baseColorHex = accentHex, emissiveHex = accentHex, emissiveIntensity = 1.6f, unlit = true)
+      st.push(); st.translate(0f, 0.18f, -0.268f); st.scale(0.16f, 0.032f, 0.02f); renderer.drawMesh(roundedBox); st.pop()
+
+      // Shoulder accent stripes
+      for (sx in floatArrayOf(-0.24f, 0.24f)) {
+        st.push(); st.translate(sx, 0.26f, 0f); st.scale(0.045f, 0.075f, 0.095f); renderer.drawMesh(roundedBox); st.pop()
+      }
+
+      // Belt & buckle
+      renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.38f, metallic = 0.30f)
+      st.push(); st.translate(0f, -0.255f, 0f); st.scale(0.42f, 0.068f, 0.28f); renderer.drawMesh(roundedBox); st.pop()
+
+      // Neck & Tactical Helmet + Curved Glowing Visor
+      renderer.setMaterial(baseColorHex = 0x182026, roughness = 0.58f)
+      st.push(); st.translate(0f, 0.40f, 0f); st.scale(0.062f, 0.14f, 0.062f); renderer.drawMesh(limbMesh); st.pop()
+
+      st.push()
+      st.translate(0f, 0.55f, 0f)
+      renderer.setMaterial(diffuse = armorPair.diffuse, normal = armorPair.normal, baseColorHex = 0x26333e, roughness = 0.36f, metallic = 0.52f)
+      renderer.drawMesh(craniumMesh)
+      st.push(); st.translate(0f, 0.052f, -0.008f); st.scale(0.152f, 0.125f, 0.158f); renderer.drawMesh(sphereMesh); st.pop()
+      st.push(); st.translate(0f, 0.015f, -0.01f); st.rotateX(GlMath.HALF_PI); st.scale(0.135f, 0.142f, 0.08f); renderer.drawMesh(torusMesh); st.pop()
+      // Curved dual-plane visor + cheek respirator
+      renderer.setMaterial(baseColorHex = visorHex, emissiveHex = visorHex, emissiveIntensity = 1.9f, unlit = true)
+      st.push(); st.translate(0f, 0.032f, 0.122f); st.scale(0.20f, 0.066f, 0.075f); renderer.drawMesh(roundedBox); st.pop()
+      renderer.setMaterial(baseColorHex = 0x10151a, metallic = 0.6f, roughness = 0.35f)
+      st.push(); st.translate(0f, -0.065f, 0.115f); st.scale(0.095f, 0.075f, 0.075f); renderer.drawMesh(roundedBox); st.pop()
+      st.pop() // head
+
+      // Articulated Arms (Right arm aims forward +Z in rotated torso space, holding flashlight!)
+      for (side in intArrayOf(-1, 1)) {
+        val isFlashArm = side < 0 // torso is rotated PI around Y so -X here is player's right side
+        val sRotX = if (isFlashArm) -1.18f else stride * 0.65f
+        val eRotX = if (isFlashArm) -0.35f else -0.45f
+        st.push()
+        st.translate(side * 0.255f, 0.27f, 0f)
+        st.rotateX(sRotX)
+        renderer.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = 0x263844, roughness = 0.62f)
+        st.push(); st.scale(0.062f, 0.062f, 0.062f); renderer.drawMesh(sphereMesh); st.pop()
+        st.push(); st.translate(0f, -0.135f, 0f); st.scale(0.052f, 0.27f, 0.052f); renderer.drawMesh(limbMesh); st.pop()
+
+        st.push()
+        st.translate(0f, -0.27f, 0f)
+        st.rotateX(eRotX)
+        st.push(); st.scale(0.046f, 0.046f, 0.046f); renderer.drawMesh(sphereMesh); st.pop()
+        st.push(); st.translate(0f, -0.13f, 0f); st.scale(0.044f, 0.26f, 0.044f); renderer.drawMesh(limbMesh); st.pop()
+        renderer.setMaterial(baseColorHex = 0x14191f, roughness = 0.48f)
+        st.push(); st.translate(0f, -0.27f, 0f); st.scale(0.058f, 0.075f, 0.046f); renderer.drawMesh(roundedBox); st.pop()
+
+        if (isFlashArm) {
+          renderer.setMaterial(baseColorHex = 0x2b353f, metallic = 0.88f, roughness = 0.22f)
+          st.push(); st.translate(0f, -0.28f, 0.10f); st.rotateX(GlMath.HALF_PI); st.scale(0.026f, 0.20f, 0.026f); renderer.drawMesh(cylMesh); st.pop()
+          if (r.flashlightOn) {
+            val lCol = if (r.uvMode) 0xb388ff else 0xfff5de
+            renderer.setMaterial(baseColorHex = lCol, emissiveHex = lCol, emissiveIntensity = 2.2f, unlit = true)
+            st.push(); st.translate(0f, -0.28f, 0.21f); st.scale(0.032f, 0.032f, 0.018f); renderer.drawMesh(sphereMesh); st.pop()
+          }
+        }
+        st.pop()
+        st.pop()
+      }
+
+      st.pop() // torso
+      st.pop() // player root
     }
   }
 
@@ -94,13 +228,13 @@ class RemotePlayerGlRenderer {
     val st = renderer.stack
     GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
     for (r in visibleCones) {
-      val beamY = if (r.crouching) 1.02f else 1.52f
+      val beamY = if (r.crouching) 1.02f else 1.48f
       val hex = if (r.uvMode) 0x8a4fff else 0xfff0d0
       renderer.setMaterial(baseColorHex = hex, alpha = 0.09f, unlit = true)
       st.push()
       st.translate(r.x, beamY, r.z)
       st.rotateY(r.yaw)
-      st.translate(0f, 0f, -2.0f)
+      st.translate(0.24f, -0.05f, -2.05f)
       st.rotateX(GlMath.HALF_PI)
       renderer.drawMesh(coneMesh)
       st.pop()
