@@ -10,6 +10,8 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -29,7 +31,7 @@ jobs:
       - name: Prepare debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore || true
           fi
           if [ ! -s debug.keystore ]; then
             keytool -genkeypair -v \
@@ -43,13 +45,22 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses and install SDK 36.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -n "$SDK_ROOT" ]; then
-            SDK_MANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDK_MANAGER" ]; then
+              SDK_MANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            fi
+            if [ -z "$SDK_MANAGER" ] || [ ! -x "$SDK_MANAGER" ]; then
+              SDK_MANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            fi
             if [ -n "$SDK_MANAGER" ] && [ -x "$SDK_MANAGER" ]; then
+              set +o pipefail
               yes | "$SDK_MANAGER" --licenses > /dev/null || true
+              set -o pipefail
+              "$SDK_MANAGER" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
             fi
           fi
 
@@ -77,9 +88,12 @@ jobs:
             gh release upload "$TAG" Frekans0-Yanki.apk --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" Frekans0-Yanki.apk \
+            if ! gh release create "$TAG" Frekans0-Yanki.apk \
               --target "${{ github.sha }}" \
               --title "$TITLE" \
               --notes "$NOTES" \
-              --latest
+              --latest; then
+              echo "::error::Release oluşturulamadı. GitHub repo Settings -> Actions -> General -> Workflow permissions bölümünden 'Read and write permissions' seçeneğini açın."
+              exit 1
+            fi
           fi
