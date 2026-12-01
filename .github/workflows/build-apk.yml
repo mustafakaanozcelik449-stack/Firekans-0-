@@ -59,8 +59,8 @@ jobs:
             if [ -n "$SDK_MANAGER" ] && [ -x "$SDK_MANAGER" ]; then
               set +o pipefail
               yes | "$SDK_MANAGER" --licenses > /dev/null || true
+              yes | "$SDK_MANAGER" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" > /dev/null || true
               set -o pipefail
-              "$SDK_MANAGER" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
             fi
           fi
 
@@ -85,8 +85,10 @@ jobs:
           TITLE="Frekans-0: Yankı (Son Sürüm #${{ github.run_number }})"
           NOTES="Doğrudan telefonuna indirip kurabileceğin son APK dosyası (Derleme #${{ github.run_number }}). İndirdikten sonra Frekans0-Yanki.apk dosyasına dokunarak kurabilirsin."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Frekans0-Yanki.apk --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+            if ! (gh release upload "$TAG" Frekans0-Yanki.apk --clobber && gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest); then
+              echo "::error::Mevcut Release güncellenemedi. GitHub repo Settings -> Actions -> General -> Workflow permissions bölümünden 'Read and write permissions' seçeneğini açın."
+              exit 1
+            fi
           else
             if ! gh release create "$TAG" Frekans0-Yanki.apk \
               --target "${{ github.sha }}" \
