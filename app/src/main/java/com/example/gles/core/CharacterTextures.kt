@@ -27,7 +27,7 @@ object CharacterTextures {
   fun createMonsterSkinPair(
     registry: TextureRegistry,
     veinColorHex: Int,
-    fleshBaseRgb: Int = Color.rgb(28, 13, 16),
+    fleshBaseRgb: Int = Color.rgb(22, 10, 12),
     size: Int = 512,
     anisotropy: Int = 4,
   ): MaterialTexPair {
@@ -43,22 +43,21 @@ object CharacterTextures {
     val hp = Paint(Paint.ANTI_ALIAS_FLAG)
     val sc = size / 512f
 
-    // Mottled necrotic blotches
-    for (i in 0 until 24) {
+    // Deep necrotic bruising, clotted lesions & wet pale fascia patches
+    for (i in 0 until 34) {
       val cx = rng.nextFloat() * size
       val cy = rng.nextFloat() * size
-      val rad = (34f + rng.nextFloat() * 72f) * sc
-      val dark = i % 2 == 0
-      p.shader = RadialGradient(
-        cx, cy, rad,
-        if (dark) Color.argb(120, 8, 4, 6) else Color.argb(95, 72, 22, 26),
-        Color.TRANSPARENT,
-        Shader.TileMode.CLAMP,
-      )
+      val rad = (28f + rng.nextFloat() * 78f) * sc
+      val col = when (i % 3) {
+        0 -> Color.argb(145, 7, 3, 5)
+        1 -> Color.argb(105, 58, 14, 17)
+        else -> Color.argb(72, 68, 52, 48)
+      }
+      p.shader = RadialGradient(cx, cy, rad, col, Color.TRANSPARENT, Shader.TileMode.CLAMP)
       dc.drawCircle(cx, cy, rad, p)
       hp.shader = RadialGradient(
         cx, cy, rad,
-        if (dark) Color.argb(90, 64, 64, 64) else Color.argb(90, 178, 178, 178),
+        if (i % 3 == 0) Color.argb(95, 54, 54, 54) else Color.argb(95, 188, 188, 188),
         Color.TRANSPARENT,
         Shader.TileMode.CLAMP,
       )
@@ -67,44 +66,49 @@ object CharacterTextures {
     p.shader = null
     hp.shader = null
 
-    // Layered striated muscle fiber bundles (diffuse + height ridges)
-    for (i in 0 until 320) {
+    // Torn sinew bundles & wet muscle striations
+    for (i in 0 until 420) {
       val x = rng.nextFloat() * size
       val y = rng.nextFloat() * size
-      val len = (32f + rng.nextFloat() * 88f) * sc
-      val thick = (3f + rng.nextFloat() * 7f) * sc
-      val ang = (rng.nextFloat() - 0.5f) * 22f
-      val bright = i % 3 == 0
-      p.color = if (bright) Color.argb(115, 92, 26, 30) else Color.argb(145, 42, 14, 18)
-      hp.color = if (bright) Color.argb(120, 215, 215, 215) else Color.argb(120, 78, 78, 78)
+      val len = (26f + rng.nextFloat() * 88f) * sc
+      val thick = (2.2f + rng.nextFloat() * 5.8f) * sc
+      val ang = (rng.nextFloat() - 0.5f) * 26f
+      val bright = i % 4 == 0
+      p.color = if (bright) Color.argb(105, 78, 22, 24) else Color.argb(150, 32, 10, 13)
+      hp.color = if (bright) Color.argb(135, 222, 222, 222) else Color.argb(120, 72, 72, 72)
       dc.save(); dc.translate(x, y); dc.rotate(ang); dc.drawRoundRect(-len * 0.5f, -thick * 0.5f, len * 0.5f, thick * 0.5f, thick, thick, p); dc.restore()
       hc.save(); hc.translate(x, y); hc.rotate(ang); hc.drawRoundRect(-len * 0.5f, -thick * 0.5f, len * 0.5f, thick * 0.5f, thick, thick, hp); hc.restore()
     }
 
-    // Branching pulsing veins with raised height bump
+    // Subtle dark-clotted capillaries & sunken bone-scar fissures (no cartoon neon glow)
+    val darkVein = Color.rgb(
+      ((Color.red(veinColorHex) * 0.35f) + 28f).toInt().coerceIn(0, 140),
+      ((Color.green(veinColorHex) * 0.25f) + 8f).toInt().coerceIn(0, 95),
+      ((Color.blue(veinColorHex) * 0.28f) + 10f).toInt().coerceIn(0, 105),
+    )
     p.style = Paint.Style.STROKE
     p.strokeCap = Paint.Cap.ROUND
     hp.style = Paint.Style.STROKE
     hp.strokeCap = Paint.Cap.ROUND
-    for (i in 0 until 42) {
+    for (i in 0 until 58) {
       var vx = rng.nextFloat() * size
       var vy = rng.nextFloat() * size
-      val w = (2.0f + rng.nextFloat() * 3.6f) * sc
-      p.color = (veinColorHex and 0xFFFFFF) or ((185 + rng.nextInt(65)) shl 24)
+      val w = (1.3f + rng.nextFloat() * 2.6f) * sc
+      p.color = (darkVein and 0xFFFFFF) or ((145 + rng.nextInt(70)) shl 24)
       p.strokeWidth = w
-      hp.color = Color.argb(200, 245, 245, 245)
-      hp.strokeWidth = w * 1.4f
+      hp.color = if (i % 4 == 0) Color.argb(210, 40, 40, 40) else Color.argb(190, 232, 232, 232)
+      hp.strokeWidth = w * 1.35f
       val path = Path().apply { moveTo(vx, vy) }
-      for (seg in 0 until 6) {
-        vx += (rng.nextFloat() - 0.5f) * 86f * sc
-        vy += (rng.nextFloat() - 0.5f) * 86f * sc
+      for (seg in 0 until 7) {
+        vx += (rng.nextFloat() - 0.5f) * 76f * sc
+        vy += (rng.nextFloat() - 0.5f) * 76f * sc
         path.lineTo(vx, vy)
       }
       dc.drawPath(path, p)
       hc.drawPath(path, hp)
     }
 
-    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 3.6f)
+    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 4.1f)
     hBmp.recycle()
     return MaterialTexPair(
       diffuse = registry.track(GlTexture(diff, repeat = true, anisotropyLevel = anisotropy)),
@@ -131,14 +135,13 @@ object CharacterTextures {
     val hp = Paint(Paint.ANTI_ALIAS_FLAG)
     val sc = size / 512f
 
-    // Segmented chitin plate bands
-    val bands = 6
+    val bands = 8
     val bandH = size.toFloat() / bands
     for (b in 0 until bands) {
       val y0 = b * bandH
       p.shader = LinearGradient(
         0f, y0, 0f, y0 + bandH,
-        intArrayOf(Color.argb(95, 255, 255, 255), Color.TRANSPARENT, Color.argb(150, 0, 0, 0)),
+        intArrayOf(Color.argb(62, 165, 175, 165), Color.TRANSPARENT, Color.argb(175, 0, 0, 0)),
         floatArrayOf(0f, 0.35f, 1f),
         Shader.TileMode.CLAMP,
       )
@@ -146,7 +149,7 @@ object CharacterTextures {
 
       hp.shader = LinearGradient(
         0f, y0, 0f, y0 + bandH,
-        intArrayOf(Color.rgb(220, 220, 220), Color.rgb(155, 155, 155), Color.rgb(55, 55, 55)),
+        intArrayOf(Color.rgb(228, 228, 228), Color.rgb(152, 152, 152), Color.rgb(42, 42, 42)),
         floatArrayOf(0f, 0.65f, 1f),
         Shader.TileMode.CLAMP,
       )
@@ -155,18 +158,22 @@ object CharacterTextures {
     p.shader = null
     hp.shader = null
 
-    // Pore pits & glowing chitin flecks
-    for (i in 0 until 260) {
+    val subtleAccent = Color.rgb(
+      (Color.red(accentHex) * 0.42f).toInt().coerceIn(0, 120),
+      (Color.green(accentHex) * 0.42f).toInt().coerceIn(0, 125),
+      (Color.blue(accentHex) * 0.42f).toInt().coerceIn(0, 110),
+    )
+    for (i in 0 until 320) {
       val px = rng.nextFloat() * size
       val py = rng.nextFloat() * size
-      val r = (1.5f + rng.nextFloat() * 4.5f) * sc
-      p.color = if (i % 7 == 0) ((accentHex and 0xFFFFFF) or (170 shl 24)) else Color.argb(75, 0, 0, 0)
+      val r = (1.4f + rng.nextFloat() * 4.2f) * sc
+      p.color = if (i % 9 == 0) ((subtleAccent and 0xFFFFFF) or (115 shl 24)) else Color.argb(95, 0, 0, 0)
       dc.drawCircle(px, py, r, p)
-      hp.color = Color.rgb(75, 75, 75)
+      hp.color = Color.rgb(66, 66, 66)
       hc.drawCircle(px, py, r, hp)
     }
 
-    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 3.8f)
+    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 4.2f)
     hBmp.recycle()
     return MaterialTexPair(
       diffuse = registry.track(GlTexture(diff, repeat = true, anisotropyLevel = anisotropy)),
@@ -183,7 +190,7 @@ object CharacterTextures {
     val hBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val dc = Canvas(diff)
     val hc = Canvas(hBmp)
-    dc.drawColor(Color.rgb(38, 48, 56))
+    dc.drawColor(Color.rgb(30, 38, 45))
     hc.drawColor(Color.rgb(155, 155, 155))
 
     val rng = Mulberry32(0xA44099)
@@ -191,27 +198,27 @@ object CharacterTextures {
     val hp = Paint(Paint.ANTI_ALIAS_FLAG)
     val sc = size / 512f
 
-    // Brushed steel micro-scratches
-    for (i in 0 until 320) {
+    // Brushed steel micro-scratches & battle gouges
+    for (i in 0 until 400) {
       val x = rng.nextFloat() * size
       val y = rng.nextFloat() * size
-      val len = (18f + rng.nextFloat() * 64f) * sc
+      val len = (16f + rng.nextFloat() * 72f) * sc
       val bright = i % 3 == 0
-      p.color = if (bright) Color.argb(26, 220, 235, 245) else Color.argb(36, 0, 0, 0)
-      dc.drawRect(x, y, x + len, y + 2.2f * sc, p)
-      hp.color = if (bright) Color.rgb(190, 190, 190) else Color.rgb(112, 112, 112)
-      hc.drawRect(x, y, x + len, y + 2.2f * sc, hp)
+      p.color = if (bright) Color.argb(24, 210, 224, 232) else Color.argb(42, 0, 0, 0)
+      dc.drawRect(x, y, x + len, y + 2.0f * sc, p)
+      hp.color = if (bright) Color.rgb(192, 192, 192) else Color.rgb(104, 104, 104)
+      hc.drawRect(x, y, x + len, y + 2.0f * sc, hp)
     }
 
     // Welded armor panel grooves & rivets
     p.style = Paint.Style.STROKE
-    p.color = Color.rgb(14, 18, 22)
+    p.color = Color.rgb(11, 15, 18)
     p.strokeWidth = 7f * sc
     dc.drawRect(8f * sc, 8f * sc, size - 8f * sc, size - 8f * sc, p)
     dc.drawLine(0f, size * 0.5f, size.toFloat(), size * 0.5f, p)
 
     hp.style = Paint.Style.STROKE
-    hp.color = Color.rgb(38, 38, 38)
+    hp.color = Color.rgb(36, 36, 36)
     hp.strokeWidth = 8f * sc
     hc.drawRect(8f * sc, 8f * sc, size - 8f * sc, size - 8f * sc, hp)
     hc.drawLine(0f, size * 0.5f, size.toFloat(), size * 0.5f, hp)
@@ -222,7 +229,7 @@ object CharacterTextures {
     var rx = 32f * sc
     while (rx < size) {
       for (ry in floatArrayOf(24f * sc, size * 0.45f, size * 0.55f, size - 24f * sc)) {
-        p.color = Color.rgb(108, 122, 134)
+        p.color = Color.rgb(96, 108, 118)
         dc.drawCircle(rx, ry, 5.5f * sc, p)
         hp.color = Color.rgb(245, 245, 245)
         hc.drawCircle(rx, ry, 5.5f * sc, hp)
@@ -230,23 +237,23 @@ object CharacterTextures {
       rx += step
     }
 
-    // Rust & dried blood patina
-    for (r in 0 until 20) {
+    // Rust & dried blood patina + downward streaks
+    for (r in 0 until 26) {
       val px = rng.nextFloat() * size
       val py = rng.nextFloat() * size
-      val rad = (20f + rng.nextFloat() * 48f) * sc
-      val col = if (r % 3 == 0) Color.argb(155, 118, 14, 18) else Color.argb(135, 135, 62, 22)
+      val rad = (18f + rng.nextFloat() * 52f) * sc
+      val col = if (r % 3 == 0) Color.argb(165, 95, 10, 14) else Color.argb(145, 118, 52, 18)
       p.shader = RadialGradient(px, py, rad, col, Color.TRANSPARENT, Shader.TileMode.CLAMP)
       dc.drawCircle(px, py, rad, p)
     }
     p.shader = null
 
-    // Caution hazard band
+    // Worn industrial hazard band
     val yTop = size * 0.77f
     val yBot = size * 0.86f
-    p.color = Color.argb(220, 224, 152, 28)
+    p.color = Color.argb(190, 198, 132, 22)
     dc.drawRect(0f, yTop, size.toFloat(), yBot, p)
-    p.color = Color.rgb(20, 25, 30)
+    p.color = Color.rgb(18, 22, 26)
     var hx = -48f * sc
     while (hx < size + 48f * sc) {
       val path = Path().apply {
@@ -257,7 +264,7 @@ object CharacterTextures {
       hx += 68f * sc
     }
 
-    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 3.6f)
+    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 3.8f)
     hBmp.recycle()
     return MaterialTexPair(
       diffuse = registry.track(GlTexture(diff, repeat = true, anisotropyLevel = anisotropy)),
@@ -279,13 +286,14 @@ object CharacterTextures {
     dc.drawColor(baseHex or (0xFF shl 24))
     hc.drawColor(Color.rgb(128, 128, 128))
 
+    val rng = Mulberry32(baseHex xor accentHex xor 0x77A)
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
     val hp = Paint(Paint.ANTI_ALIAS_FLAG)
     val sc = size / 256f
 
     // Ripstop kevlar grid weave
-    p.color = Color.argb(24, 0, 0, 0)
-    hp.color = Color.rgb(108, 108, 108)
+    p.color = Color.argb(28, 0, 0, 0)
+    hp.color = Color.rgb(104, 104, 104)
     val gStep = (6f * sc).toInt().coerceAtLeast(3)
     for (i in 0 until size step gStep) {
       dc.drawRect(0f, i.toFloat(), size.toFloat(), i + sc, p)
@@ -293,6 +301,21 @@ object CharacterTextures {
       hc.drawRect(0f, i.toFloat(), size.toFloat(), i + sc, hp)
       hc.drawRect(i.toFloat(), 0f, i + sc, size.toFloat(), hp)
     }
+
+    // Worn grime smudges & soot marks
+    for (i in 0 until 12) {
+      val gx = rng.nextFloat() * size
+      val gy = rng.nextFloat() * size
+      val gr = (16f + rng.nextFloat() * 34f) * sc
+      p.shader = RadialGradient(
+        gx, gy, gr,
+        if (i % 4 == 0) Color.argb(65, 76, 12, 14) else Color.argb(70, 10, 14, 16),
+        Color.TRANSPARENT,
+        Shader.TileMode.CLAMP,
+      )
+      dc.drawCircle(gx, gy, gr, p)
+    }
+    p.shader = null
 
     // MOLLE webbing + pocket seams + dirt gradient
     p.color = (accentHex and 0xFFFFFF) or (115 shl 24)
@@ -304,18 +327,18 @@ object CharacterTextures {
     }
 
     p.style = Paint.Style.STROKE
-    p.color = Color.argb(120, 12, 16, 20)
+    p.color = Color.argb(128, 12, 16, 20)
     p.strokeWidth = 2f * sc
     p.pathEffect = DashPathEffect(floatArrayOf(7f * sc, 5f * sc), 0f)
     dc.drawRect(14f * sc, 12f * sc, size - 14f * sc, size - 12f * sc, p)
     p.pathEffect = null
 
     p.style = Paint.Style.FILL
-    p.shader = LinearGradient(0f, size * 0.55f, 0f, size.toFloat(), Color.TRANSPARENT, Color.argb(110, 12, 16, 18), Shader.TileMode.CLAMP)
-    dc.drawRect(0f, size * 0.55f, size.toFloat(), size.toFloat(), p)
+    p.shader = LinearGradient(0f, size * 0.52f, 0f, size.toFloat(), Color.TRANSPARENT, Color.argb(125, 10, 14, 16), Shader.TileMode.CLAMP)
+    dc.drawRect(0f, size * 0.52f, size.toFloat(), size.toFloat(), p)
     p.shader = null
 
-    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 2.8f)
+    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 3.0f)
     hBmp.recycle()
     return MaterialTexPair(
       diffuse = registry.track(GlTexture(diff, repeat = true, anisotropyLevel = anisotropy)),
@@ -333,30 +356,48 @@ object CharacterTextures {
     val hBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val dc = Canvas(diff)
     val hc = Canvas(hBmp)
+    val sc = size / 256f
+
+    // Pale, cold survival-horror skin gradient with deeper periphery shadows
+    val paleR = ((Color.red(baseHex) * 0.88f) + 8f).toInt().coerceIn(0, 235)
+    val paleG = ((Color.green(baseHex) * 0.86f) + 6f).toInt().coerceIn(0, 225)
+    val paleB = ((Color.blue(baseHex) * 0.90f) + 10f).toInt().coerceIn(0, 225)
+    val centerCol = Color.rgb(paleR, paleG, paleB)
 
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
     p.shader = RadialGradient(
-      size * 0.5f, size * 0.46f, size * 0.56f,
-      intArrayOf(baseHex or (0xFF shl 24), shadeHex or (0xFF shl 24), Color.rgb(95, 58, 45)),
-      floatArrayOf(0f, 0.72f, 1f),
+      size * 0.5f, size * 0.45f, size * 0.54f,
+      intArrayOf(centerCol, shadeHex or (0xFF shl 24), Color.rgb(74, 46, 38)),
+      floatArrayOf(0f, 0.70f, 1f),
       Shader.TileMode.CLAMP,
     )
     dc.drawRect(0f, 0f, size.toFloat(), size.toFloat(), p)
     p.shader = null
 
-    hc.drawColor(Color.rgb(128, 128, 128))
+    // Tired bruise/soot smudges on skin
     val rng = Mulberry32(baseHex xor shadeHex)
+    for (s in 0 until 6) {
+      val sx = size * (0.25f + rng.nextFloat() * 0.5f)
+      val sy = size * (0.25f + rng.nextFloat() * 0.5f)
+      val sr = (18f + rng.nextFloat() * 26f) * sc
+      p.shader = RadialGradient(sx, sy, sr, Color.argb(42, 46, 26, 24), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+      dc.drawCircle(sx, sy, sr, p)
+    }
+    p.shader = null
+
+    hc.drawColor(Color.rgb(128, 128, 128))
     val hp = Paint()
-    for (i in 0 until 450) {
+    val poreCount = (450 * sc).toInt().coerceAtMost(900)
+    for (i in 0 until poreCount) {
       val x = rng.nextFloat() * size
       val y = rng.nextFloat() * size
-      p.color = if (i % 2 == 0) Color.argb(12, 255, 220, 200) else Color.argb(16, 65, 32, 24)
-      dc.drawCircle(x, y, 1.4f, p)
-      hp.color = if (i % 2 == 0) Color.rgb(138, 138, 138) else Color.rgb(118, 118, 118)
-      hc.drawCircle(x, y, 1.4f, hp)
+      p.color = if (i % 2 == 0) Color.argb(12, 245, 215, 200) else Color.argb(18, 52, 26, 20)
+      dc.drawCircle(x, y, 1.3f * sc, p)
+      hp.color = if (i % 2 == 0) Color.rgb(138, 138, 138) else Color.rgb(116, 116, 116)
+      hc.drawCircle(x, y, 1.3f * sc, hp)
     }
 
-    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 1.4f)
+    val nBmp = ProceduralTextures.heightToNormalBitmap(hBmp, 1.6f)
     hBmp.recycle()
     return MaterialTexPair(
       diffuse = registry.track(GlTexture(diff, repeat = false, anisotropyLevel = 2)),

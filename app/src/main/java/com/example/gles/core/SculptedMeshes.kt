@@ -222,6 +222,29 @@ object SculptedMeshes {
     )
 
   /**
+   * Gaunt, elongated predatory horror cranium with pinched temples, sunken cheeks,
+   * protruding heavy brow overhang, and deep shadowed eye-socket depressions.
+   */
+  fun createHorrorSkull(): GpuMesh =
+    createLathe(
+      profile = listOf(
+        Triple(0.001f, -0.155f, 0.028f),
+        Triple(0.042f, -0.138f, 0.036f),
+        Triple(0.068f, -0.085f, 0.024f),
+        Triple(0.098f, -0.025f, 0.012f),
+        Triple(0.086f, 0.026f, -0.008f), // sunken orbital band
+        Triple(0.116f, 0.068f, 0.018f),  // heavy protruding brow ridge
+        Triple(0.114f, 0.112f, -0.014f),
+        Triple(0.084f, 0.150f, -0.022f),
+        Triple(0.038f, 0.170f, -0.022f),
+        Triple(0.001f, 0.175f, -0.022f),
+      ),
+      sectors = 24,
+      xScale = 0.88f,
+      zScale = 1.18f,
+    )
+
+  /**
    * Sculpted anatomical limb segment (thigh/calf/bicep/forearm) centered at Y=0 with length 1.0
    * and normalized radius ~1.0 at thickest point so caller scales cleanly.
    */

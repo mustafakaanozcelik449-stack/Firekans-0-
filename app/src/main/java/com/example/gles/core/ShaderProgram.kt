@@ -146,10 +146,22 @@ class BunkerWorldShader {
     }
   }
 
+  fun setSkinning(enabled: Boolean, bones: FloatArray? = null, boneCount: Int = 0) {
+    program.setInt("uSkinned", if (enabled) 1 else 0)
+    if (enabled && bones != null && boneCount > 0) {
+      var loc = program.loc("uBones")
+      if (loc < 0) loc = program.loc("uBones[0]")
+      if (loc >= 0) {
+        GLES30.glUniformMatrix4fv(loc, boneCount.coerceIn(1, MAX_BONES), false, bones, 0)
+      }
+    }
+  }
+
   fun dispose() = program.dispose()
 
   companion object {
     const val MAX_POINT_LIGHTS = 10
+    const val MAX_BONES = 60
 
     private const val WORLD_VERT = """#version 300 es
 precision highp float;
@@ -157,19 +169,38 @@ precision highp float;
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
+layout(location = 3) in vec4 aJoints;
+layout(location = 4) in vec4 aWeights;
 
 uniform mat4 uModel;
 uniform mat4 uViewProj;
 uniform vec2 uUvRepeat;
+uniform int uSkinned;
+uniform mat4 uBones[60];
 
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec2 vUv;
 
 void main() {
-  vec4 wp = uModel * vec4(aPos, 1.0);
+  vec4 localPos = vec4(aPos, 1.0);
+  vec3 localNormal = aNormal;
+  if (uSkinned == 1) {
+    float wSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+    if (wSum > 0.001) {
+      vec4 wn = aWeights / wSum;
+      mat4 skinMat =
+        wn.x * uBones[clamp(int(aJoints.x + 0.5), 0, 59)] +
+        wn.y * uBones[clamp(int(aJoints.y + 0.5), 0, 59)] +
+        wn.z * uBones[clamp(int(aJoints.z + 0.5), 0, 59)] +
+        wn.w * uBones[clamp(int(aJoints.w + 0.5), 0, 59)];
+      localPos = skinMat * localPos;
+      localNormal = mat3(skinMat) * localNormal;
+    }
+  }
+  vec4 wp = uModel * localPos;
   vWorldPos = wp.xyz;
-  vWorldNormal = normalize(mat3(uModel) * aNormal);
+  vWorldNormal = normalize(mat3(uModel) * localNormal);
   vUv = aUv * uUvRepeat;
   gl_Position = uViewProj * wp;
 }
@@ -190,7 +221,9 @@ uniform int uHasDiffuse;
 uniform int uHasNormal;
 uniform int uHasFlashCookie;
 uniform int uUnlit;
+uniform int uQualityTier; // 0 = PERFORMANCE, 1 = LOW, 2 = MEDIUM+
 uniform float uNormalStrength;
+uniform float uHorrorSkin; // 0 = off, >0.5 = bio-gore / sinew / chitin detail
 
 uniform vec4 uBaseColor;
 uniform vec3 uEmissiveColor;
@@ -240,6 +273,21 @@ vec3 perturbNormal(vec3 N, vec3 pos, vec2 uv) {
   return normalize(TBN * mapN);
 }
 
+float horrorField(vec3 p) {
+  float a = sin(p.x * 19.0 + sin(p.y * 13.0) * 1.4) * cos(p.z * 17.0 + sin(p.x * 11.0));
+  float b = sin((p.x + p.y) * 37.0) * cos((p.y - p.z) * 31.0);
+  return a * 0.65 + b * 0.35;
+}
+
+vec3 perturbHorrorNormal(vec3 N, vec3 pos, float strength) {
+  float f = horrorField(pos);
+  vec3 grad = vec3(dFdx(f), dFdy(f), 0.0);
+  vec3 dp1 = dFdx(pos);
+  vec3 dp2 = dFdy(pos);
+  vec3 bump = (dp1 * grad.x + dp2 * grad.y);
+  return normalize(N - bump * (18.0 * strength));
+}
+
 vec3 acesToneMap(vec3 x) {
   float a = 2.51;
   float b = 0.03;
@@ -254,6 +302,15 @@ void main() {
   vec4 albedo = texCol * uBaseColor;
   if (albedo.a < 0.03) discard;
 
+  float cavityGrime = 1.0;
+  float ridgeVeins = 0.0;
+  if (uHorrorSkin > 0.5) {
+    float hf = horrorField(vWorldPos * (uHorrorSkin > 1.5 ? 1.35 : 0.95));
+    cavityGrime = mix(0.68, 1.08, smoothstep(-0.6, 0.7, hf));
+    ridgeVeins = smoothstep(0.55, 0.92, hf);
+    albedo.rgb *= cavityGrime;
+  }
+
   vec3 viewVec = uCameraPos - vWorldPos;
   float distCam = length(viewVec);
   vec3 V = viewVec / max(distCam, 1e-4);
@@ -264,20 +321,27 @@ void main() {
     totalLight = albedo.rgb + uEmissiveColor * uEmissiveIntensity;
   } else {
     vec3 N = normalize(vWorldNormal);
-    if (uHasNormal == 1) {
+    if (uHasNormal == 1 && uQualityTier >= 1) {
       N = perturbNormal(N, vWorldPos, vUv);
+    }
+    if (uHorrorSkin > 0.5 && uQualityTier >= 1) {
+      N = perturbHorrorNormal(N, vWorldPos, uHorrorSkin > 1.5 ? 0.55 : 0.40);
     }
 
     // Hemisphere ambient
     float hemi = N.y * 0.5 + 0.5;
     vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi) * albedo.rgb;
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
-    vec3 rimCol = mix(uAmbientSky * 1.15, uFlashColor * 0.16, clamp(uFlashIntensity * 0.12, 0.0, 1.0));
-    ambient += rimCol * fresnel * (0.28 + uMetallic * 0.35);
+    float fresnel = (uQualityTier >= 1) ? pow(1.0 - max(dot(N, V), 0.0), uHorrorSkin > 0.5 ? 2.4 : 3.2) : 0.0;
+    if (uQualityTier >= 1) {
+      vec3 baseRim = mix(uAmbientSky * 1.15, uFlashColor * 0.16, clamp(uFlashIntensity * 0.12, 0.0, 1.0));
+      vec3 rimCol = uHorrorSkin > 0.5 ? mix(baseRim, vec3(0.28, 0.04, 0.04), 0.45) : baseRim;
+      ambient += rimCol * fresnel * (0.28 + uMetallic * 0.35 + (uHorrorSkin > 0.5 ? 0.34 : 0.0));
+    }
     totalLight += ambient;
 
-    float shininess = mix(110.0, 7.0, clamp(uRoughness, 0.05, 0.98));
-    float specScale = mix(0.22, 1.05, clamp(1.0 - uRoughness + uMetallic * 0.45, 0.0, 1.0));
+    float effRough = uHorrorSkin > 0.5 ? mix(uRoughness, 0.22, ridgeVeins * 0.55) : uRoughness;
+    float shininess = mix(110.0, 7.0, clamp(effRough, 0.05, 0.98));
+    float specScale = mix(0.22, 1.05, clamp(1.0 - effRough + uMetallic * 0.45, 0.0, 1.0));
 
     // Tactical Flashlight Spotlight + Optical Cookie
     float uvBoost = 0.0;
@@ -300,10 +364,16 @@ void main() {
           }
           vec3 L = -Lf;
           float ndotl = max(dot(N, L), 0.0);
-          vec3 H = normalize(L + V);
-          float spec = pow(max(dot(N, H), 0.0), shininess) * specScale;
+          float spec = 0.0;
+          if (uQualityTier >= 1) {
+            vec3 H = normalize(L + V);
+            spec = pow(max(dot(N, H), 0.0), shininess) * specScale;
+          }
           float fPower = uFlashIntensity * cone * att * cookie;
-          totalLight += uFlashColor * fPower * (albedo.rgb * ndotl + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65));
+          vec3 sss = uHorrorSkin > 0.5
+            ? vec3(0.32, 0.03, 0.025) * pow(clamp(dot(N, L) + 0.32, 0.0, 1.0), 2.2) * (0.45 + 0.55 * fresnel)
+            : vec3(0.0);
+          totalLight += uFlashColor * fPower * (albedo.rgb * ndotl + sss + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65));
           if (uFlashUvMode == 1) {
             uvBoost = cone * att;
           }
@@ -311,9 +381,10 @@ void main() {
       }
     }
 
-    // Dynamic Point Lights
+    // Dynamic Point Lights (tiered count + specular cost)
+    int maxLights = uQualityTier == 0 ? min(uPointCount, 4) : (uQualityTier == 1 ? min(uPointCount, 6) : min(uPointCount, 10));
     for (int i = 0; i < 10; i++) {
-      if (i >= uPointCount) break;
+      if (i >= maxLights) break;
       vec3 toLight = uPointPos[i] - vWorldPos;
       float d = length(toLight);
       float range = max(uPointRange[i], 0.1);
@@ -322,9 +393,13 @@ void main() {
         float att = clamp(1.0 - (d / range), 0.0, 1.0);
         att = att * att;
         float ndotl = max(dot(N, L), 0.0);
-        vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), shininess) * specScale * 0.7;
-        totalLight += uPointColor[i] * att * (albedo.rgb * ndotl + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65) + fresnel * 0.09 * albedo.rgb);
+        if (uQualityTier >= 2) {
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), shininess) * specScale * 0.7;
+          totalLight += uPointColor[i] * att * (albedo.rgb * ndotl + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65) + fresnel * 0.09 * albedo.rgb);
+        } else {
+          totalLight += uPointColor[i] * att * (albedo.rgb * ndotl);
+        }
       }
     }
 
@@ -561,6 +636,11 @@ float hash(vec2 p) {
 }
 
 void main() {
+  if (uBloom <= 0.01 && uChromatic <= 0.0001 && uGrain <= 0.001 && uDamageFlash <= 0.01 && uVignette <= 0.01) {
+    fragColor = vec4(texture(uScreenTex, vUv).rgb, 1.0);
+    return;
+  }
+
   vec2 centered = vUv - 0.5;
   float dist = length(centered);
 
@@ -586,11 +666,16 @@ void main() {
     col += bright * uBloom;
   }
 
-  float vig = smoothstep(0.88, 0.28, dist);
+  // Subtle cold desaturated survival-horror contrast grade
+  float luma = dot(col, vec3(0.299, 0.587, 0.114));
+  vec3 coldShadow = mix(vec3(luma) * vec3(0.86, 0.96, 1.02), col, 0.84);
+  col = mix(coldShadow, col, smoothstep(0.10, 0.60, luma));
+
+  float vig = smoothstep(0.86, 0.24, dist);
   col *= mix(1.0, vig, clamp(uVignette, 0.0, 1.0));
 
   if (uDamageFlash > 0.01) {
-    col = mix(col, vec3(0.75, 0.04, 0.04), clamp(uDamageFlash * (0.4 + dist), 0.0, 0.85));
+    col = mix(col, vec3(0.72, 0.03, 0.03), clamp(uDamageFlash * (0.4 + dist), 0.0, 0.85));
   }
 
   if (uGrain > 0.001) {

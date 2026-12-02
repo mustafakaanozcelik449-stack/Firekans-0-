@@ -92,7 +92,7 @@ enum class GraphicsQualityPreset(
   val label: String,
   val subtitle: String,
 ) {
-  PERFORMANCE("PERFORMANS", "Düşük Cihaz & Çökme Önleyici • 0.55x • Gölgesiz • 30 FPS"),
+  PERFORMANCE("PERFORMANS", "60 FPS • 0.55x Ölçek • Yığılmış Geometri • Çökme Önleyici"),
   LOW("DÜŞÜK", "Akıcı Performans • 0.75x Ölçek • Hafif Gölge"),
   MEDIUM("ORTA", "Dengeli • Doğal Çözünürlük • Standart Efektler"),
   HIGH("YÜKSEK", "FHD+ Keskinlik • 2K Gölge • HDR Bloom"),
@@ -149,7 +149,7 @@ data class GraphicsSettings(
             sharpenAndChromaticEnabled = false,
             filmGrainEnabled = false,
             exposure = 1.24f,
-            maxFps = 30,
+            maxFps = 60,
             showFpsCounter = showFps,
           )
         GraphicsQualityPreset.LOW ->

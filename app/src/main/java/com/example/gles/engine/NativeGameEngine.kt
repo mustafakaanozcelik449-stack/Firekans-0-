@@ -7,6 +7,7 @@ import com.example.gles.audio.NativeHapticEngine
 import com.example.gles.audio.NativeNpcSpeaker
 import com.example.gles.cinematics.CinematicManager
 import com.example.gles.cinematics.CinematicType
+import com.example.gles.core.DeviceMemoryTier
 import com.example.gles.core.GlMath
 import com.example.gles.core.Vec3
 import com.example.gles.entities.AbsurdChaosRenderer
@@ -84,6 +85,9 @@ class NativeGameEngine(
     isHub = hubState != null,
     seed = initialConfig.seed,
   )
+  private val memoryTier = DeviceMemoryTier.detect(context)
+  private var chaosRendererInitialized = false
+
   private val chaosRenderer = AbsurdChaosRenderer()
   private val particles = ParticleEffectsManager()
   private val cinematics = CinematicManager()
@@ -318,6 +322,8 @@ class NativeGameEngine(
   private var wasSafeZoneLastTick = true
 
   init {
+    glRenderer.worldRenderer.setMemoryTier(memoryTier)
+    glRenderer.worldRenderer.assetManager = context.applicationContext.assets
     applySettings(initialConfig)
     resetWorldState(initialConfig)
     bindGlRenderer()
@@ -510,7 +516,12 @@ class NativeGameEngine(
     glRenderer.onInitExtraGl = { renderer ->
       if (!disposed) {
         remoteRenderer.initGl(renderer)
-        chaosRenderer.initGl(renderer)
+        if (config.absurdMode) {
+          chaosRenderer.initGl(renderer)
+          chaosRendererInitialized = true
+        } else {
+          chaosRendererInitialized = false
+        }
         if (hubState == null) {
           monsters.initGl(renderer)
           npcSystem.initGl(renderer)
@@ -532,17 +543,25 @@ class NativeGameEngine(
     glRenderer.onDrawExtraOpaque = { _, _ ->
       if (!disposed) {
         val wr = glRenderer.worldRenderer
+        if (chaosSystem.enabled && !chaosRendererInitialized) {
+          chaosRenderer.initGl(wr)
+          chaosRendererInitialized = true
+        }
         if (hubState != null) {
-          remoteRenderer.drawOpaque(wr, remotes.values)
-          chaosRenderer.drawOpaque(wr, chaosSystem, totalSimTimeSec)
+          remoteRenderer.drawOpaque(wr, remotes.values, totalSimTimeSec)
+          if (chaosSystem.enabled) {
+            chaosRenderer.drawOpaque(wr, chaosSystem, totalSimTimeSec)
+          }
         } else {
           val arrival = cinematics.arrivalDiorama
           arrival?.drawOpaque(wr)
           monsters.drawOpaque(wr, totalSimTimeSec)
-          npcSystem.drawOpaque(wr)
-          chaosRenderer.drawOpaque(wr, chaosSystem, totalSimTimeSec)
+          npcSystem.drawOpaque(wr, totalSimTimeSec)
+          if (chaosSystem.enabled) {
+            chaosRenderer.drawOpaque(wr, chaosSystem, totalSimTimeSec)
+          }
           particles.drawOpaque(wr)
-          remoteRenderer.drawOpaque(wr, remotes.values)
+          remoteRenderer.drawOpaque(wr, remotes.values, totalSimTimeSec)
           val ui = cinematics.uiState()
           viewModel.drawOpaque(
             renderer = wr,
@@ -815,9 +834,13 @@ class NativeGameEngine(
   }
 
   fun setGraphics(graphics: GraphicsSettings, performanceMode: Boolean) {
+    val prev = config.graphics
     config = config.copy(graphics = graphics, performanceMode = performanceMode)
     glRenderer.graphicsSettings = graphics
-    particles.setPerformanceMode(performanceMode)
+    particles.setPerformanceMode(performanceMode || memoryTier == DeviceMemoryTier.LOW)
+    if (prev.preset != graphics.preset || prev.anisotropy != graphics.anisotropy) {
+      glRenderer.requestGlReinit()
+    }
   }
 
   fun setOrientationMode(mode: OrientationFixMode) {
@@ -843,7 +866,7 @@ class NativeGameEngine(
 
   private fun applySettings(cfg: NativeSessionConfig) {
     glRenderer.graphicsSettings = cfg.graphics
-    particles.setPerformanceMode(cfg.performanceMode)
+    particles.setPerformanceMode(cfg.performanceMode || memoryTier == DeviceMemoryTier.LOW)
     audio.setAudioSettings(cfg.audioMode, cfg.masterVolume, cfg.performanceMode)
     haptics.updateSettings(cfg.vibrationEnabled, cfg.vibrationIntensity, cfg.performanceMode)
     npcSpeaker.updateSettings(cfg.audioMode, cfg.masterVolume)

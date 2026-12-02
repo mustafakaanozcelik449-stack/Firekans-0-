@@ -390,3 +390,167 @@ class MeshRegistry {
     meshes.clear()
   }
 }
+
+/**
+ * Merges hundreds of static world boxes/cylinders into single VAO/VBO/EBO meshes,
+ * eliminating redundant glDrawElements + uniform state switches for massive FPS gains.
+ */
+class StaticMeshBatchBuilder(initialCapacityVerts: Int = 4096) {
+  private val verts = ArrayList<Float>(initialCapacityVerts * 8)
+  private val idx = ArrayList<Int>(initialCapacityVerts * 2)
+  private val tmpMat = FloatArray(16)
+  private val tmpRot = FloatArray(16)
+
+  private fun addTransformedVert(
+    mat: FloatArray,
+    lx: Float, ly: Float, lz: Float,
+    lnx: Float, lny: Float, lnz: Float,
+    u: Float, v: Float,
+  ): Int {
+    val id = verts.size / 8
+    val wx = mat[0] * lx + mat[4] * ly + mat[8] * lz + mat[12]
+    val wy = mat[1] * lx + mat[5] * ly + mat[9] * lz + mat[13]
+    val wz = mat[2] * lx + mat[6] * ly + mat[10] * lz + mat[14]
+
+    var nx = mat[0] * lnx + mat[4] * lny + mat[8] * lnz
+    var ny = mat[1] * lnx + mat[5] * lny + mat[9] * lnz
+    var nz = mat[2] * lnx + mat[6] * lny + mat[10] * lnz
+    val nLen = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+    nx /= nLen; ny /= nLen; nz /= nLen
+
+    verts.add(wx); verts.add(wy); verts.add(wz)
+    verts.add(nx); verts.add(ny); verts.add(nz)
+    verts.add(u); verts.add(v)
+    return id
+  }
+
+  fun addTransformedBox(
+    m: FloatArray,
+    w: Float, h: Float, d: Float,
+    uScale: Float = 1f, vScale: Float = 1f,
+    drawPosZ: Boolean = true,
+    drawNegZ: Boolean = true,
+    drawPosX: Boolean = true,
+    drawNegX: Boolean = true,
+    drawTop: Boolean = true,
+    drawBottom: Boolean = true,
+  ) {
+    val hx = w * 0.5f
+    val hy = h * 0.5f
+    val hz = d * 0.5f
+
+    fun face(
+      x0: Float, y0: Float, z0: Float,
+      x1: Float, y1: Float, z1: Float,
+      x2: Float, y2: Float, z2: Float,
+      x3: Float, y3: Float, z3: Float,
+      nx: Float, ny: Float, nz: Float,
+    ) {
+      val v0 = addTransformedVert(m, x0, y0, z0, nx, ny, nz, 0f, vScale)
+      val v1 = addTransformedVert(m, x1, y1, z1, nx, ny, nz, uScale, vScale)
+      val v2 = addTransformedVert(m, x2, y2, z2, nx, ny, nz, uScale, 0f)
+      val v3 = addTransformedVert(m, x3, y3, z3, nx, ny, nz, 0f, 0f)
+      idx.add(v0); idx.add(v1); idx.add(v2)
+      idx.add(v0); idx.add(v2); idx.add(v3)
+    }
+
+    if (drawPosZ) face(-hx, -hy, hz, hx, -hy, hz, hx, hy, hz, -hx, hy, hz, 0f, 0f, 1f)
+    if (drawNegZ) face(hx, -hy, -hz, -hx, -hy, -hz, -hx, hy, -hz, hx, hy, -hz, 0f, 0f, -1f)
+    if (drawPosX) face(hx, -hy, hz, hx, -hy, -hz, hx, hy, -hz, hx, hy, hz, 1f, 0f, 0f)
+    if (drawNegX) face(-hx, -hy, -hz, -hx, -hy, hz, -hx, hy, hz, -hx, hy, -hz, -1f, 0f, 0f)
+    if (drawTop) face(-hx, hy, hz, hx, hy, hz, hx, hy, -hz, -hx, hy, -hz, 0f, 1f, 0f)
+    if (drawBottom) face(-hx, -hy, -hz, hx, -hy, -hz, hx, -hy, hz, -hx, -hy, hz, 0f, -1f, 0f)
+  }
+
+  fun addBox(
+    cx: Float, cy: Float, cz: Float,
+    w: Float, h: Float, d: Float,
+    rotX: Float = 0f, rotY: Float = 0f, rotZ: Float = 0f,
+    uScale: Float = 1f, vScale: Float = 1f,
+    drawPosZ: Boolean = true,
+    drawNegZ: Boolean = true,
+    drawPosX: Boolean = true,
+    drawNegX: Boolean = true,
+    drawTop: Boolean = true,
+    drawBottom: Boolean = true,
+  ) {
+    android.opengl.Matrix.setIdentityM(tmpMat, 0)
+    android.opengl.Matrix.translateM(tmpMat, 0, cx, cy, cz)
+    if (rotY != 0f) android.opengl.Matrix.rotateM(tmpMat, 0, rotY * 57.29578f, 0f, 1f, 0f)
+    if (rotX != 0f) android.opengl.Matrix.rotateM(tmpMat, 0, rotX * 57.29578f, 1f, 0f, 0f)
+    if (rotZ != 0f) android.opengl.Matrix.rotateM(tmpMat, 0, rotZ * 57.29578f, 0f, 0f, 1f)
+    addTransformedBox(tmpMat, w, h, d, uScale, vScale, drawPosZ, drawNegZ, drawPosX, drawNegX, drawTop, drawBottom)
+  }
+
+  fun addCylinder(
+    cx: Float, cy: Float, cz: Float,
+    radiusTop: Float, radiusBottom: Float, height: Float,
+    segments: Int = 10,
+    rotX: Float = 0f, rotY: Float = 0f, rotZ: Float = 0f,
+    openEnded: Boolean = false,
+  ) {
+    android.opengl.Matrix.setIdentityM(tmpMat, 0)
+    android.opengl.Matrix.translateM(tmpMat, 0, cx, cy, cz)
+    if (rotY != 0f) android.opengl.Matrix.rotateM(tmpMat, 0, rotY * 57.29578f, 0f, 1f, 0f)
+    if (rotX != 0f) android.opengl.Matrix.rotateM(tmpMat, 0, rotX * 57.29578f, 1f, 0f, 0f)
+    if (rotZ != 0f) android.opengl.Matrix.rotateM(tmpMat, 0, rotZ * 57.29578f, 0f, 0f, 1f)
+
+    val halfH = height * 0.5f
+    val slope = (radiusBottom - radiusTop) / height.coerceAtLeast(0.001f)
+    val topRing = IntArray(segments + 1)
+    val botRing = IntArray(segments + 1)
+    for (i in 0..segments) {
+      val u = i.toFloat() / segments
+      val theta = u * (PI * 2.0).toFloat()
+      val sx = sin(theta)
+      val czp = cos(theta)
+      var nx = sx
+      var ny = slope
+      var nz = czp
+      val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+      nx /= len; ny /= len; nz /= len
+      topRing[i] = addTransformedVert(tmpMat, sx * radiusTop, halfH, czp * radiusTop, nx, ny, nz, u, 0f)
+      botRing[i] = addTransformedVert(tmpMat, sx * radiusBottom, -halfH, czp * radiusBottom, nx, ny, nz, u, 1f)
+    }
+    for (i in 0 until segments) {
+      idx.add(botRing[i]); idx.add(botRing[i + 1]); idx.add(topRing[i + 1])
+      idx.add(botRing[i]); idx.add(topRing[i + 1]); idx.add(topRing[i])
+    }
+    if (!openEnded) {
+      if (radiusTop > 0.0001f) {
+        val tc = addTransformedVert(tmpMat, 0f, halfH, 0f, 0f, 1f, 0f, 0.5f, 0.5f)
+        val capTop = IntArray(segments + 1)
+        for (i in 0..segments) {
+          val theta = (i.toFloat() / segments) * (PI * 2.0).toFloat()
+          val sx = sin(theta)
+          val czp = cos(theta)
+          capTop[i] = addTransformedVert(tmpMat, sx * radiusTop, halfH, czp * radiusTop, 0f, 1f, 0f, 0.5f + sx * 0.5f, 0.5f + czp * 0.5f)
+        }
+        for (i in 0 until segments) {
+          idx.add(tc); idx.add(capTop[i]); idx.add(capTop[i + 1])
+        }
+      }
+      if (radiusBottom > 0.0001f) {
+        val bc = addTransformedVert(tmpMat, 0f, -halfH, 0f, 0f, -1f, 0f, 0.5f, 0.5f)
+        val capBot = IntArray(segments + 1)
+        for (i in 0..segments) {
+          val theta = (i.toFloat() / segments) * (PI * 2.0).toFloat()
+          val sx = sin(theta)
+          val czp = cos(theta)
+          capBot[i] = addTransformedVert(tmpMat, sx * radiusBottom, -halfH, czp * radiusBottom, 0f, -1f, 0f, 0.5f + sx * 0.5f, 0.5f + czp * 0.5f)
+        }
+        for (i in 0 until segments) {
+          idx.add(bc); idx.add(capBot[i + 1]); idx.add(capBot[i])
+        }
+      }
+    }
+  }
+
+  fun build(): GpuMesh {
+    if (idx.isEmpty()) {
+      return GpuMesh(floatArrayOf(0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f), intArrayOf())
+    }
+    return GpuMesh(verts.toFloatArray(), idx.toIntArray(), GLES30.GL_TRIANGLES)
+  }
+}
+

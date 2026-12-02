@@ -43,11 +43,16 @@ class FirstPersonViewModelRenderer {
   fun initGl(renderer: StationWorldRenderer) {
     val meshes = renderer.meshes
     val textures = renderer.textures
-    val texSize = if (renderer.lowMemoryMode) 128 else 256
-    val aniso = if (renderer.lowMemoryMode) 2 else 4
+    val texSize = renderer.entityTexSize.coerceIn(192, 512)
+    val aniso = if (renderer.lowMemoryMode) 1 else 4
 
-    suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x1c242b, 0x0e1318, size = texSize, anisotropy = aniso)
-    metalPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+    try {
+      suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x1c242b, 0x0e1318, size = texSize, anisotropy = aniso)
+      metalPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+    } catch (_: OutOfMemoryError) {
+      suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x1c242b, 0x0e1318, size = 192, anisotropy = 1)
+      metalPair = CharacterTextures.createRustedArmorPair(textures, size = 192, anisotropy = 1)
+    }
 
     sleeveMesh = meshes.track(SculptedMeshes.createTaperedLimb(0.95f, 1.06f, 0.78f, sectors = 20))
     barrelMesh = meshes.track(MeshBuilders.createCylinder(0.030f, 0.035f, 0.22f, 22))

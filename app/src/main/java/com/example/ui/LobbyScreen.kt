@@ -303,31 +303,62 @@ fun LobbyScreen(
                 color = TelemetryMuted,
               )
 
-              // Framed Station Thumbnail
-              Box(
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .height(92.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, PhosphorGreen.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+              // Framed Dual Security Feed (Corridor + Active Threat Surveillance)
+              Row(
+                modifier = Modifier.fillMaxWidth().height(98.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                Image(
-                  painter = painterResource(id = R.drawable.img_lobby_station),
-                  contentDescription = "Bölüm 1: Karantina İstasyonu",
-                  contentScale = ContentScale.Crop,
-                  modifier = Modifier.fillMaxSize(),
-                )
-                Surface(
-                  color = ObsidianBunker.copy(alpha = 0.78f),
-                  shape = RoundedCornerShape(4.dp),
-                  modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
+                Box(
+                  modifier =
+                    Modifier.weight(1.45f)
+                      .fillMaxHeight()
+                      .clip(RoundedCornerShape(10.dp))
+                      .border(1.dp, PhosphorGreen.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                 ) {
-                  Text(
-                    text = "SEKTÖR 01: KARANTİNA İSTASYONU",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PhosphorGreen,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  Image(
+                    painter = painterResource(id = R.drawable.img_lobby_station),
+                    contentDescription = "Bölüm 1: Karantina İstasyonu",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                   )
+                  Surface(
+                    color = ObsidianBunker.copy(alpha = 0.80f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                  ) {
+                    Text(
+                      text = "SEKTÖR 01 // KARANTİNA",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = PhosphorGreen,
+                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+                Box(
+                  modifier =
+                    Modifier.weight(1f)
+                      .fillMaxHeight()
+                      .clip(RoundedCornerShape(10.dp))
+                      .border(1.dp, AlarmCrimson.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                ) {
+                  Image(
+                    painter = painterResource(id = R.drawable.img_horror_threat),
+                    contentDescription = "Biyolojik Tehdit Güvenlik Kamerası",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                  )
+                  Surface(
+                    color = ObsidianBunker.copy(alpha = 0.82f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                  ) {
+                    Text(
+                      text = "CAM-04 ● TEHDİT",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = AlarmCrimson,
+                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                  }
                 }
               }
 

@@ -258,22 +258,30 @@ class ElevatorHubRenderer(
     unitBoxMesh = meshes.track(MeshBuilders.createBox(1f, 1f, 1f))
     cabLampMesh = meshes.track(MeshBuilders.createBox(1.2f, 0.08f, 0.4f))
 
-    woodFloorTex = textures.track(GlTexture(createHotelMarbleFloorBitmap(), repeat = true, anisotropyLevel = settings.anisotropy))
-    hotelWallTex = textures.track(GlTexture(createHotelWallPanelBitmap(), repeat = true, anisotropyLevel = settings.anisotropy))
-    brassTex = textures.track(GlTexture(createBrushedBrassBitmap(), repeat = true, anisotropyLevel = 2))
-    welcomeSignTex = textures.track(
-      GlTexture(
-        ProceduralTextures.createRoomSignBitmap("FREKANS-0 // ASANSÖR İSTASYONU", 0xf5a623),
-        repeat = false,
-        anisotropyLevel = 2,
+    val safeAniso = if (worldRenderer.lowMemoryMode) 1 else settings.anisotropy.coerceIn(1, 4)
+    try {
+      woodFloorTex = textures.track(GlTexture(createHotelMarbleFloorBitmap(), repeat = true, anisotropyLevel = safeAniso))
+      hotelWallTex = textures.track(GlTexture(createHotelWallPanelBitmap(), repeat = true, anisotropyLevel = safeAniso))
+      brassTex = textures.track(GlTexture(createBrushedBrassBitmap(), repeat = true, anisotropyLevel = 2.coerceAtMost(safeAniso)))
+      welcomeSignTex = textures.track(
+        GlTexture(
+          ProceduralTextures.createRoomSignBitmap("FREKANS-0 // ASANSÖR İSTASYONU", 0xf5a623),
+          repeat = false,
+          anisotropyLevel = 1,
+        )
       )
-    )
-
-    elevSignTextures.clear()
-    for (d in ElevatorHubState.ELEVATOR_DEFS) {
-      elevSignTextures[d.id] = textures.track(
-        GlTexture(createElevatorPlaqueBitmap(d.label, d.capacity, d.accentHex), repeat = false, anisotropyLevel = 2)
-      )
+      elevSignTextures.clear()
+      for (d in ElevatorHubState.ELEVATOR_DEFS) {
+        elevSignTextures[d.id] = textures.track(
+          GlTexture(createElevatorPlaqueBitmap(d.label, d.capacity, d.accentHex), repeat = false, anisotropyLevel = 1)
+        )
+      }
+    } catch (_: OutOfMemoryError) {
+      woodFloorTex = worldRenderer.pack!!.floorTex
+      hotelWallTex = worldRenderer.pack!!.wallTex
+      brassTex = worldRenderer.pack!!.lockerTex
+      welcomeSignTex = worldRenderer.pack!!.termIdleTex
+      elevSignTextures.clear()
     }
   }
 
@@ -288,14 +296,15 @@ class ElevatorHubRenderer(
     onDrawExtraTransparent: ((BunkerWorldShader, FloatArray) -> Unit)? = null,
   ) {
     val texPack = worldRenderer.pack ?: return
-    val usePostFx = settings.preset != GraphicsQualityPreset.PERFORMANCE &&
+    val wantsPostFx = settings.preset != GraphicsQualityPreset.PERFORMANCE &&
       (settings.bloomEnabled || settings.sharpenAndChromaticEnabled || settings.filmGrainEnabled)
+    val needsFbo = wantsPostFx || abs(settings.resolutionScale - 1f) > 0.02f
     val renderW = (screenW * settings.resolutionScale).toInt().coerceAtLeast(160)
     val renderH = (screenH * settings.resolutionScale).toInt().coerceAtLeast(100)
 
-    val activePostFx = usePostFx && worldRenderer.postFx.ensureTarget(renderW, renderH)
+    val activeFbo = needsFbo && worldRenderer.postFx.ensureTarget(renderW, renderH)
 
-    if (activePostFx) {
+    if (activeFbo) {
       worldRenderer.postFx.bindForScenePass()
     } else {
       GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -319,6 +328,12 @@ class ElevatorHubRenderer(
 
     val prog = worldRenderer.shader.program
     prog.use()
+    val qualityTier = when (settings.preset) {
+      GraphicsQualityPreset.PERFORMANCE -> 0
+      GraphicsQualityPreset.LOW -> 1
+      else -> 2
+    }
+    prog.setInt("uQualityTier", qualityTier)
     prog.setMat4("uViewProj", viewProjMat)
     prog.setVec3("uCameraPos", cam.pos.x, cam.pos.y, cam.pos.z)
     prog.setVec3("uAmbientSky", 0.30f, 0.25f, 0.20f)
@@ -341,7 +356,8 @@ class ElevatorHubRenderer(
     prog.setFloat("uFlashCosOuter", 0.72f)
     prog.setFloat("uFlashRange", 22f)
 
-    val lightCount = activeLights.size.coerceAtMost(BunkerWorldShader.MAX_POINT_LIGHTS)
+    val maxLights = if (qualityTier == 0) 4 else if (qualityTier == 1) 6 else BunkerWorldShader.MAX_POINT_LIGHTS
+    val lightCount = activeLights.size.coerceAtMost(maxLights)
     for (i in 0 until lightCount) {
       val l = activeLights[i]
       pointPosArr[i * 3] = l.x
@@ -356,6 +372,8 @@ class ElevatorHubRenderer(
     prog.setInt("uDiffuseMap", 0)
     prog.setInt("uNormalMap", 1)
     prog.setFloat("uUvClue", 0f)
+    prog.setFloat("uHorrorSkin", 0f)
+    worldRenderer.shader.setSkinning(false)
 
     drawOpaqueAtrium(timeSec, texPack)
     onDrawExtraOpaque?.invoke(worldRenderer.shader, viewProjMat)
@@ -368,15 +386,15 @@ class ElevatorHubRenderer(
     GLES30.glDepthMask(true)
     GLES30.glDisable(GLES30.GL_BLEND)
 
-    if (activePostFx) {
+    if (activeFbo) {
       worldRenderer.postFx.renderToScreen(
         screenW = screenW,
         screenH = screenH,
         timeSec = timeSec,
-        bloomStrength = if (settings.bloomEnabled) 0.45f else 0f,
+        bloomStrength = if (wantsPostFx && settings.bloomEnabled) 0.45f else 0f,
         chromaticAmount = 0f,
-        grainAmount = if (settings.filmGrainEnabled) 0.018f else 0f,
-        vignetteStrength = 0.18f,
+        grainAmount = if (wantsPostFx && settings.filmGrainEnabled) 0.018f else 0f,
+        vignetteStrength = if (wantsPostFx) 0.18f else 0f,
         damageFlash = 0f,
       )
     }

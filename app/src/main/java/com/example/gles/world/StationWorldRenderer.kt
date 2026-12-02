@@ -1,5 +1,6 @@
 package com.example.gles.world
 
+import android.content.res.AssetManager
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -7,20 +8,26 @@ import android.util.Log
 import com.example.gles.core.BunkerTexturePack
 import com.example.gles.core.BunkerWorldShader
 import com.example.gles.core.Color3
+import com.example.gles.core.DeviceMemoryTier
 import com.example.gles.core.GlMath
 import com.example.gles.core.GlTexture
+import com.example.gles.core.GlbModelAsset
+import com.example.gles.core.GlbModelCache
 import com.example.gles.core.GpuMesh
 import com.example.gles.core.MatrixStack
 import com.example.gles.core.MeshBuilders
 import com.example.gles.core.MeshRegistry
 import com.example.gles.core.PostProcessPipeline
 import com.example.gles.core.ProceduralTextures
+import com.example.gles.core.SkinnedGpuMesh
+import com.example.gles.core.StaticMeshBatchBuilder
 import com.example.gles.core.TextureRegistry
 import com.example.gles.core.Vec3
 import com.example.model.GraphicsQualityPreset
 import com.example.model.GraphicsSettings
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -42,13 +49,31 @@ class StationWorldRenderer(
 ) {
   val meshes = MeshRegistry()
   val textures = TextureRegistry()
+  val glbCache = GlbModelCache()
   val shader = BunkerWorldShader()
   val postFx = PostProcessPipeline()
 
+  var assetManager: AssetManager? = null
   var pack: BunkerTexturePack? = null
     private set
   var lowMemoryMode: Boolean = false
     private set
+  var memoryTier: DeviceMemoryTier = DeviceMemoryTier.MID
+    private set
+  var worldTexSize: Int = 512
+    private set
+  var entityTexSize: Int = 512
+    private set
+  var lastCamera: CameraRenderState = CameraRenderState()
+    private set
+
+  fun setMemoryTier(tier: DeviceMemoryTier) {
+    memoryTier = tier
+  }
+
+  fun loadGlbModel(assetPath: String): GlbModelAsset? =
+    glbCache.getOrLoad(assetPath, assetManager, textures, lowMemoryMode)
+
   val stack = MatrixStack(32)
   private val viewMat = FloatArray(16)
   private val projMat = FloatArray(16)
@@ -60,59 +85,42 @@ class StationWorldRenderer(
   private val pointColArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS * 3)
   private val pointRangeArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS)
 
-  // Shared world geometry meshes
+  // Shared & batched world geometry meshes
   private lateinit var floorPlaneMesh: GpuMesh
-  private lateinit var wallBoxMesh: GpuMesh
+  private lateinit var batchedWallsMesh: GpuMesh
+  private lateinit var batchedStaticMetalMesh: GpuMesh
+  private lateinit var contactShadowMesh: GpuMesh
   private lateinit var airlockDoorMesh: GpuMesh
   private lateinit var stainPlaneMesh: GpuMesh
   private lateinit var puddleDiscMesh: GpuMesh
-  private lateinit var trussMesh: GpuMesh
-  private lateinit var pipeMesh: GpuMesh
 
-  private lateinit var canopyMesh: GpuMesh
   private lateinit var rodMesh: GpuMesh
-  private lateinit var hoodSpineMesh: GpuMesh
-  private lateinit var hoodSkirtMesh: GpuMesh
-  private lateinit var endCapMesh: GpuMesh
-  private lateinit var grilleBarMesh: GpuMesh
   private lateinit var tubeMesh: GpuMesh
   private lateinit var haloMesh: GpuMesh
   private lateinit var shaftMesh: GpuMesh
 
-  private lateinit var bulkheadBaseMesh: GpuMesh
   private lateinit var bulkheadDomeMesh: GpuMesh
   private lateinit var bulkheadCageMesh: GpuMesh
   private lateinit var beaconHousingMesh: GpuMesh
   private lateinit var beaconDomeMesh: GpuMesh
 
   private lateinit var signMesh: GpuMesh
-  private lateinit var deskMesh: GpuMesh
   private lateinit var crtMesh: GpuMesh
-  private lateinit var archTopMesh: GpuMesh
   private lateinit var bedFrameMesh: GpuMesh
   private lateinit var bedMattressMesh: GpuMesh
   private lateinit var autopsyMesh: GpuMesh
   private lateinit var tankGlassMesh: GpuMesh
   private lateinit var specimenMesh: GpuMesh
-  private lateinit var rackMesh: GpuMesh
   private lateinit var rackLedMesh: GpuMesh
   private lateinit var termConsoleMesh: GpuMesh
   private lateinit var termScreenMesh: GpuMesh
   private lateinit var turbineMesh: GpuMesh
 
-  private lateinit var jambMesh: GpuMesh
-  private lateinit var transomMesh: GpuMesh
-  private lateinit var readerBoxMesh: GpuMesh
   private lateinit var readerLedMesh: GpuMesh
   private lateinit var doorLeafMesh: GpuMesh
-
-  private lateinit var lockerBackMesh: GpuMesh
-  private lateinit var lockerSideMesh: GpuMesh
-  private lateinit var lockerCapMesh: GpuMesh
   private lateinit var lockerFrontMesh: GpuMesh
 
   private lateinit var loreBoxMesh: GpuMesh
-  private lateinit var panelBoxMesh: GpuMesh
   private lateinit var fuseSlotMesh: GpuMesh
   private lateinit var fuseItemMesh: GpuMesh
   private lateinit var clueMesh: GpuMesh
@@ -135,75 +143,65 @@ class StationWorldRenderer(
   private val airlockCells = ArrayList<WorldXZ>(2)
 
   fun initGlResources(settings: GraphicsSettings) {
+    glbCache.disposeAll()
     meshes.disposeAll()
     textures.disposeAll()
     shader.program.invalidateGl()
     postFx.invalidateGl()
 
-    val lowMem = settings.preset == GraphicsQualityPreset.PERFORMANCE || settings.preset == GraphicsQualityPreset.LOW
+    val lowMem = memoryTier == DeviceMemoryTier.LOW ||
+      settings.preset == GraphicsQualityPreset.PERFORMANCE ||
+      settings.preset == GraphicsQualityPreset.LOW
     lowMemoryMode = lowMem
+    worldTexSize = GlTexture.resolveWorldTexSize(settings.preset, memoryTier)
+    entityTexSize = GlTexture.resolveEntityTexSize(settings.preset, memoryTier)
+    val safeAniso = if (lowMem) 1 else settings.anisotropy.coerceIn(1, 4)
+
     pack = try {
-      ProceduralTextures.createBunkerPack(textures, lowMem, settings.anisotropy)
+      ProceduralTextures.createBunkerPack(textures, lowMem, safeAniso, worldTexSize)
     } catch (_: OutOfMemoryError) {
       textures.disposeAll()
-      ProceduralTextures.createBunkerPack(textures, lowMemoryMode = true, anisotropy = 1)
+      worldTexSize = 256
+      entityTexSize = 256
+      ProceduralTextures.createBunkerPack(textures, lowMemoryMode = true, anisotropy = 1, worldTexSize = 256)
     }
 
     val totalW = StationMap.GRID_COLS * StationMap.CELL_SIZE
     val totalH = StationMap.GRID_ROWS * StationMap.CELL_SIZE
 
     floorPlaneMesh = meshes.track(MeshBuilders.createPlane(totalW, totalH, 22f, 21f))
-    wallBoxMesh = meshes.track(MeshBuilders.createBox(StationMap.CELL_SIZE, StationMap.WALL_HEIGHT, StationMap.CELL_SIZE))
     airlockDoorMesh = meshes.track(MeshBuilders.createBox(StationMap.CELL_SIZE, StationMap.WALL_HEIGHT, 0.5f))
     stainPlaneMesh = meshes.track(MeshBuilders.createPlane(2.4f, 2.4f))
-    puddleDiscMesh = meshes.track(MeshBuilders.createCircle(1.0f, 18))
-    trussMesh = meshes.track(MeshBuilders.createBox(totalW - 6f, 0.34f, 0.32f))
-    pipeMesh = meshes.track(MeshBuilders.createCylinder(0.11f, 0.11f, totalW - 6f, 10))
+    contactShadowMesh = meshes.track(MeshBuilders.createPlane(1f, 1f))
+    puddleDiscMesh = meshes.track(MeshBuilders.createCircle(1.0f, 16))
 
-    canopyMesh = meshes.track(MeshBuilders.createBox(0.28f, 0.06f, 0.92f))
     rodMesh = meshes.track(MeshBuilders.createCylinder(0.02f, 0.02f, 0.44f, 6))
-    hoodSpineMesh = meshes.track(MeshBuilders.createBox(1.66f, 0.06f, 0.44f))
-    hoodSkirtMesh = meshes.track(MeshBuilders.createBox(1.66f, 0.14f, 0.035f))
-    endCapMesh = meshes.track(MeshBuilders.createBox(0.07f, 0.16f, 0.46f))
-    grilleBarMesh = meshes.track(MeshBuilders.createBox(0.025f, 0.025f, 0.42f))
     tubeMesh = meshes.track(MeshBuilders.createCylinder(0.032f, 0.032f, 1.5f, 8))
     haloMesh = meshes.track(MeshBuilders.createPlane(1f, 1f))
-    shaftMesh = meshes.track(MeshBuilders.createCylinder(0.45f, 1.35f, 2.9f, 14, openEnded = true))
+    shaftMesh = meshes.track(MeshBuilders.createCylinder(0.45f, 1.35f, 2.9f, 12, openEnded = true))
 
-    bulkheadBaseMesh = meshes.track(MeshBuilders.createBox(0.32f, 0.46f, 0.08f))
     bulkheadDomeMesh = meshes.track(MeshBuilders.createSphere(0.13f, 8, 12))
     bulkheadCageMesh = meshes.track(MeshBuilders.createTorus(0.14f, 0.014f, 6, 12))
     beaconHousingMesh = meshes.track(MeshBuilders.createCylinder(0.14f, 0.18f, 0.12f, 10))
     beaconDomeMesh = meshes.track(MeshBuilders.createSphere(0.12f, 8, 10))
 
     signMesh = meshes.track(MeshBuilders.createPlane(1.9f, 0.48f))
-    deskMesh = meshes.track(MeshBuilders.createBox(1.9f, 0.9f, 0.85f))
     crtMesh = meshes.track(MeshBuilders.createBox(0.54f, 0.4f, 0.34f))
-    archTopMesh = meshes.track(MeshBuilders.createBox(0.45f, 0.36f, 4.6f))
     bedFrameMesh = meshes.track(MeshBuilders.createBox(1.8f, 0.14f, 0.85f))
     bedMattressMesh = meshes.track(MeshBuilders.createBox(1.7f, 0.16f, 0.78f))
     autopsyMesh = meshes.track(MeshBuilders.createBox(2.0f, 0.9f, 0.95f))
     tankGlassMesh = meshes.track(MeshBuilders.createCylinder(0.46f, 0.46f, 2.7f, 14))
     specimenMesh = meshes.track(MeshBuilders.createCapsule(0.16f, 0.9f, 5, 10))
-    rackMesh = meshes.track(MeshBuilders.createBox(0.85f, 2.6f, 0.85f))
     rackLedMesh = meshes.track(MeshBuilders.createBox(0.52f, 0.09f, 0.05f))
     termConsoleMesh = meshes.track(MeshBuilders.createBox(1.45f, 1.25f, 0.68f))
     termScreenMesh = meshes.track(MeshBuilders.createPlane(1.25f, 0.62f))
     turbineMesh = meshes.track(MeshBuilders.createCylinder(0.68f, 0.68f, 2.0f, 14))
 
-    jambMesh = meshes.track(MeshBuilders.createBox(1.38f, StationMap.WALL_HEIGHT, 0.62f))
-    transomMesh = meshes.track(MeshBuilders.createBox(2.88f, StationMap.WALL_HEIGHT - 2.95f, 0.62f))
-    readerBoxMesh = meshes.track(MeshBuilders.createBox(0.18f, 0.30f, 0.05f))
     readerLedMesh = meshes.track(MeshBuilders.createBox(0.12f, 0.05f, 0.06f))
     doorLeafMesh = meshes.track(MeshBuilders.createBox(1.41f, 2.94f, 0.14f))
-
-    lockerBackMesh = meshes.track(MeshBuilders.createBox(0.90f, 2.25f, 0.06f))
-    lockerSideMesh = meshes.track(MeshBuilders.createBox(0.06f, 2.25f, 0.82f))
-    lockerCapMesh = meshes.track(MeshBuilders.createBox(0.90f, 0.06f, 0.82f))
     lockerFrontMesh = meshes.track(MeshBuilders.createBox(0.84f, 2.18f, 0.05f))
 
     loreBoxMesh = meshes.track(MeshBuilders.createBox(0.38f, 0.15f, 0.26f))
-    panelBoxMesh = meshes.track(MeshBuilders.createBox(1.1f, 1.55f, 0.48f))
     fuseSlotMesh = meshes.track(MeshBuilders.createBox(0.2f, 0.42f, 0.16f))
     fuseItemMesh = meshes.track(MeshBuilders.createCylinder(0.15f, 0.15f, 0.58f, 12))
     clueMesh = meshes.track(MeshBuilders.createPlane(0.76f, 0.76f))
@@ -215,16 +213,132 @@ class StationWorldRenderer(
     decalPlaneMesh = meshes.track(MeshBuilders.createPlane(2.1f, 1.05f))
     dustQuadMesh = meshes.track(MeshBuilders.createPlane(0.11f, 0.11f))
 
+    // Batch neighbor-culled station walls into a single GPU draw call
     wallCells.clear()
     airlockCells.clear()
+    val wallBatch = StaticMeshBatchBuilder()
+    fun isSolidWall(nx: Int, nz: Int): Boolean =
+      nz !in 0 until StationMap.GRID_ROWS ||
+        nx !in 0 until StationMap.GRID_COLS ||
+        StationMap.STATION_GRID[nz][nx] == 1
+
     for (gz in 0 until StationMap.GRID_ROWS) {
       for (gx in 0 until StationMap.GRID_COLS) {
         when (StationMap.STATION_GRID[gz][gx]) {
-          1 -> wallCells.add(StationMap.gridToWorld(gx, gz))
+          1 -> {
+            val wc = StationMap.gridToWorld(gx, gz)
+            wallCells.add(wc)
+            val pZ = !isSolidWall(gx, gz + 1)
+            val nZ = !isSolidWall(gx, gz - 1)
+            val pX = !isSolidWall(gx + 1, gz)
+            val nX = !isSolidWall(gx - 1, gz)
+            if (pZ || nZ || pX || nX) {
+              wallBatch.addBox(
+                cx = wc.x,
+                cy = StationMap.WALL_HEIGHT * 0.5f,
+                cz = wc.z,
+                w = StationMap.CELL_SIZE,
+                h = StationMap.WALL_HEIGHT,
+                d = StationMap.CELL_SIZE,
+                drawPosZ = pZ,
+                drawNegZ = nZ,
+                drawPosX = pX,
+                drawNegX = nX,
+                drawTop = false,
+                drawBottom = false,
+              )
+            }
+          }
           3 -> airlockCells.add(StationMap.gridToWorld(gx, gz))
         }
       }
     }
+    batchedWallsMesh = meshes.track(wallBatch.build())
+
+    // Batch static architectural steel props (trusses, pipes, troffer housings, bulkheads,
+    // door jambs/transoms/readers, locker housings, desk, archway, server racks, fuse panel)
+    val metalBatch = StaticMeshBatchBuilder()
+    val trussZs = floatArrayOf(2f, 4f, 6f, 8.5f, 13f, 17f)
+    for (gz in trussZs) {
+      val p = StationMap.gridToWorld(10.5f, gz)
+      metalBatch.addBox(0f, StationMap.WALL_HEIGHT - 0.17f, p.z, totalW - 6f, 0.34f, 0.32f, drawTop = false)
+    }
+    val p8 = StationMap.gridToWorld(10.5f, 8.5f)
+    for (sign in floatArrayOf(-1f, 1f)) {
+      metalBatch.addCylinder(
+        cx = 0f,
+        cy = StationMap.WALL_HEIGHT - 0.45f,
+        cz = p8.z + sign * 0.9f,
+        radiusTop = 0.11f,
+        radiusBottom = 0.11f,
+        height = totalW - 6f,
+        segments = 8,
+        rotZ = GlMath.HALF_PI,
+        openEnded = true,
+      )
+    }
+
+    state.roomLights.forEachIndexed { idx, cfg ->
+      stack.push()
+      stack.translate(cfg.x, StationMap.WALL_HEIGHT, cfg.z)
+      stack.rotateY(cfg.rotY)
+      stack.push(); stack.translate(0f, -0.03f, 0f); metalBatch.addTransformedBox(stack.current, 0.28f, 0.06f, 0.92f); stack.pop()
+
+      stack.push()
+      stack.translate(0f, -0.44f, 0f)
+      if (cfg.flicker) stack.rotateZ(if (idx % 2 == 0) 0.068f else -0.058f)
+      stack.push(); stack.translate(0f, 0.04f, 0f); metalBatch.addTransformedBox(stack.current, 1.66f, 0.06f, 0.44f); stack.pop()
+      stack.push(); stack.translate(0f, -0.02f, 0.24f); stack.rotateX(-0.44f); metalBatch.addTransformedBox(stack.current, 1.66f, 0.14f, 0.035f); stack.pop()
+      stack.push(); stack.translate(0f, -0.02f, -0.24f); stack.rotateX(0.44f); metalBatch.addTransformedBox(stack.current, 1.66f, 0.14f, 0.035f); stack.pop()
+      stack.push(); stack.translate(-0.80f, -0.02f, 0f); metalBatch.addTransformedBox(stack.current, 0.07f, 0.16f, 0.46f); stack.pop()
+      stack.push(); stack.translate(0.80f, -0.02f, 0f); metalBatch.addTransformedBox(stack.current, 0.07f, 0.16f, 0.46f); stack.pop()
+      for (bx in floatArrayOf(-0.45f, -0.15f, 0.15f, 0.45f)) {
+        stack.push(); stack.translate(bx, -0.085f, 0f); metalBatch.addTransformedBox(stack.current, 0.025f, 0.025f, 0.42f); stack.pop()
+      }
+      stack.pop()
+      stack.pop()
+    }
+
+    for (bh in state.bulkheads) {
+      stack.push()
+      stack.translate(bh.x, bh.y, bh.z)
+      stack.rotateY(bh.rotY)
+      metalBatch.addTransformedBox(stack.current, 0.32f, 0.46f, 0.08f)
+      stack.pop()
+    }
+
+    metalBatch.addBox(state.secDeskPos.x, 0.45f, state.secDeskPos.z, 1.9f, 0.9f, 0.85f, drawBottom = false)
+    metalBatch.addBox(state.archPos.x, 3.6f, state.archPos.z, 0.45f, 0.36f, 4.6f)
+    for (rp in state.serverRackPositions) {
+      metalBatch.addBox(rp.x, 1.3f, rp.z, 0.85f, 2.6f, 0.85f, drawBottom = false)
+    }
+    metalBatch.addBox(state.panelPos.x, 1.5f, state.panelPos.z, 1.1f, 1.55f, 0.48f)
+
+    for (d in state.doors) {
+      stack.push()
+      stack.translate(d.x, 0f, d.z)
+      stack.rotateY(d.rotY)
+      stack.push(); stack.translate(-2.11f, StationMap.WALL_HEIGHT * 0.5f, 0f); metalBatch.addTransformedBox(stack.current, 1.38f, StationMap.WALL_HEIGHT, 0.62f, drawTop = false, drawBottom = false); stack.pop()
+      stack.push(); stack.translate(2.11f, StationMap.WALL_HEIGHT * 0.5f, 0f); metalBatch.addTransformedBox(stack.current, 1.38f, StationMap.WALL_HEIGHT, 0.62f, drawTop = false, drawBottom = false); stack.pop()
+      stack.push(); stack.translate(0f, 2.95f + (StationMap.WALL_HEIGHT - 2.95f) * 0.5f, 0f); metalBatch.addTransformedBox(stack.current, 2.88f, StationMap.WALL_HEIGHT - 2.95f, 0.62f, drawTop = false); stack.pop()
+      for (zOff in floatArrayOf(-0.33f, 0.33f)) {
+        stack.push(); stack.translate(1.58f, 1.38f, zOff); metalBatch.addTransformedBox(stack.current, 0.18f, 0.30f, 0.05f); stack.pop()
+      }
+      stack.pop()
+    }
+
+    for (lk in state.lockers) {
+      stack.push()
+      stack.translate(lk.x, 0f, lk.z)
+      stack.rotateY(lk.yaw)
+      stack.push(); stack.translate(0f, 1.125f, -0.38f); metalBatch.addTransformedBox(stack.current, 0.90f, 2.25f, 0.06f); stack.pop()
+      stack.push(); stack.translate(-0.42f, 1.125f, 0f); metalBatch.addTransformedBox(stack.current, 0.06f, 2.25f, 0.82f); stack.pop()
+      stack.push(); stack.translate(0.42f, 1.125f, 0f); metalBatch.addTransformedBox(stack.current, 0.06f, 2.25f, 0.82f); stack.pop()
+      stack.push(); stack.translate(0f, 2.22f, 0f); metalBatch.addTransformedBox(stack.current, 0.90f, 0.06f, 0.82f); stack.pop()
+      stack.pop()
+    }
+
+    batchedStaticMetalMesh = meshes.track(metalBatch.build())
 
     signTextures.clear()
     for (s in state.roomSigns) {
@@ -232,7 +346,7 @@ class StationWorldRenderer(
     }
     doorLeafTextures.clear()
     for (d in state.doors) {
-      doorLeafTextures.add(textures.track(GlTexture(ProceduralTextures.createDoorBitmap(d.title, d.accentHex, d.reqKeycard), repeat = false, anisotropyLevel = settings.anisotropy)))
+      doorLeafTextures.add(textures.track(GlTexture(ProceduralTextures.createDoorBitmap(d.title, d.accentHex, d.reqKeycard), repeat = false, anisotropyLevel = safeAniso)))
     }
     clueTextures.clear()
     for (c in state.clueItems) {
@@ -246,6 +360,41 @@ class StationWorldRenderer(
     for (dc in state.wallDecals) {
       decalTextures.add(textures.track(GlTexture(ProceduralTextures.createGraffitiBitmap(dc.mainText, dc.subText, dc.isUv), repeat = false, anisotropyLevel = 1)))
     }
+  }
+
+  fun isVisibleFrom(
+    cam: CameraRenderState,
+    wx: Float,
+    wz: Float,
+    maxDistSq: Float = 900f,
+    marginCos: Float = -0.35f,
+  ): Boolean {
+    val dx = wx - cam.pos.x
+    val dz = wz - cam.pos.z
+    val dSq = dx * dx + dz * dz
+    if (dSq > maxDistSq) return false
+    if (dSq < 12f) return true
+    val invLen = 1f / kotlin.math.sqrt(dSq)
+    val dot = (dx * cam.forward.x + dz * cam.forward.z) * invLen
+    return dot >= marginCos
+  }
+
+  fun isVisibleNow(
+    wx: Float,
+    wz: Float,
+    maxDistSq: Float = 900f,
+    marginCos: Float = -0.35f,
+  ): Boolean = isVisibleFrom(lastCamera, wx, wz, maxDistSq, marginCos)
+
+  fun drawContactShadow(wx: Float, wz: Float, sx: Float, sz: Float, alpha: Float = 0.58f) {
+    val tex = pack?.contactShadowTex ?: return
+    setMaterial(diffuse = tex, baseColorHex = 0x050608, alpha = alpha, unlit = true)
+    stack.push()
+    stack.translate(wx, 0.022f, wz)
+    stack.rotateX(-GlMath.HALF_PI)
+    stack.scale(sx, sz, 1f)
+    drawMesh(contactShadowMesh)
+    stack.pop()
   }
 
   /**
@@ -262,16 +411,21 @@ class StationWorldRenderer(
     onDrawExtraOpaque: ((BunkerWorldShader, FloatArray) -> Unit)? = null,
     onDrawExtraTransparent: ((BunkerWorldShader, FloatArray) -> Unit)? = null,
   ) {
+    lastCamera = cam
     val texPack = pack ?: return
-    val usePostFx = settings.preset != GraphicsQualityPreset.PERFORMANCE &&
+    val wantsPostFx = settings.preset != GraphicsQualityPreset.PERFORMANCE &&
       (settings.bloomEnabled || settings.sharpenAndChromaticEnabled || settings.filmGrainEnabled)
+    val needsFbo = wantsPostFx ||
+      abs(settings.resolutionScale - 1f) > 0.02f ||
+      cam.damageFlash > 0.01f ||
+      cam.sanityRatio < 0.99f
 
     val renderW = (screenW * settings.resolutionScale).toInt().coerceAtLeast(160)
     val renderH = (screenH * settings.resolutionScale).toInt().coerceAtLeast(100)
 
-    val activePostFx = usePostFx && postFx.ensureTarget(renderW, renderH)
+    val activeFbo = needsFbo && postFx.ensureTarget(renderW, renderH)
 
-    if (activePostFx) {
+    if (activeFbo) {
       postFx.bindForScenePass()
     } else {
       GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -279,11 +433,11 @@ class StationWorldRenderer(
     }
 
     GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-    GLES30.glClearColor(0.004f, 0.006f, 0.009f, 1f)
+    GLES30.glClearColor(0.002f, 0.004f, 0.007f, 1f)
     GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
     val aspect = screenW.toFloat() / screenH.coerceAtLeast(1)
-    GlMath.setPerspective(projMat, cam.fovDeg, aspect, 0.08f, 68f)
+    GlMath.setPerspective(projMat, cam.fovDeg, aspect, 0.08f, 64f)
     GlMath.setLookAt(
       viewMat,
       cam.pos.x, cam.pos.y, cam.pos.z,
@@ -295,13 +449,19 @@ class StationWorldRenderer(
 
     val prog = shader.program
     prog.use()
+    val qualityTier = when (settings.preset) {
+      GraphicsQualityPreset.PERFORMANCE -> 0
+      GraphicsQualityPreset.LOW -> 1
+      else -> 2
+    }
+    prog.setInt("uQualityTier", qualityTier)
     prog.setMat4("uViewProj", viewProjMat)
     prog.setVec3("uCameraPos", cam.pos.x, cam.pos.y, cam.pos.z)
-    prog.setVec3("uAmbientSky", 0.032f, 0.044f, 0.056f)
-    prog.setVec3("uAmbientGround", 0.012f, 0.016f, 0.020f)
-    prog.setVec3("uFogColor", 0.004f, 0.007f, 0.010f)
-    prog.setFloat("uFogDensity", if (settings.preset == GraphicsQualityPreset.PERFORMANCE) 0.095f else 0.076f)
-    prog.setFloat("uExposure", settings.exposure * 0.85f)
+    prog.setVec3("uAmbientSky", 0.013f, 0.017f, 0.022f)
+    prog.setVec3("uAmbientGround", 0.004f, 0.006f, 0.008f)
+    prog.setVec3("uFogColor", 0.003f, 0.005f, 0.008f)
+    prog.setFloat("uFogDensity", if (settings.preset == GraphicsQualityPreset.PERFORMANCE) 0.114f else 0.094f)
+    prog.setFloat("uExposure", settings.exposure * 0.84f)
 
     // Bind flashlight cookie on texture unit 2
     texPack.flashlightCookieTex.bind(2)
@@ -315,7 +475,7 @@ class StationWorldRenderer(
       prog.setVec3("uFlashColor", 0.65f, 0.38f, 1.0f)
       prog.setInt("uFlashUvMode", 1)
     } else {
-      prog.setVec3("uFlashColor", 1.0f, 0.94f, 0.84f)
+      prog.setVec3("uFlashColor", 1.0f, 0.93f, 0.82f)
       prog.setInt("uFlashUvMode", 0)
     }
     prog.setFloat("uFlashIntensity", if (cam.flashlightOn) cam.flashlightIntensity else 0f)
@@ -323,16 +483,21 @@ class StationWorldRenderer(
     prog.setFloat("uFlashCosOuter", 0.68f)
     prog.setFloat("uFlashRange", 26f)
 
-    // Bind dynamic point lights
-    val lightCount = activeLights.size.coerceAtMost(BunkerWorldShader.MAX_POINT_LIGHTS)
+    // Bind dynamic point lights (kept intentionally moody so darkness & flashlight rule)
+    val maxLights = when (qualityTier) {
+      0 -> 4
+      1 -> 6
+      else -> BunkerWorldShader.MAX_POINT_LIGHTS
+    }
+    val lightCount = activeLights.size.coerceAtMost(maxLights)
     for (i in 0 until lightCount) {
       val l = activeLights[i]
       pointPosArr[i * 3] = l.x
       pointPosArr[i * 3 + 1] = l.y
       pointPosArr[i * 3 + 2] = l.z
-      pointColArr[i * 3] = l.r * l.intensity * 0.25f
-      pointColArr[i * 3 + 1] = l.g * l.intensity * 0.25f
-      pointColArr[i * 3 + 2] = l.b * l.intensity * 0.25f
+      pointColArr[i * 3] = l.r * l.intensity * 0.17f
+      pointColArr[i * 3 + 1] = l.g * l.intensity * 0.17f
+      pointColArr[i * 3 + 2] = l.b * l.intensity * 0.17f
       pointRangeArr[i] = l.range
     }
     shader.setPointLights(pointPosArr, pointColArr, pointRangeArr, lightCount)
@@ -340,11 +505,13 @@ class StationWorldRenderer(
     prog.setInt("uDiffuseMap", 0)
     prog.setInt("uNormalMap", 1)
     prog.setFloat("uUvClue", 0f)
+    prog.setFloat("uHorrorSkin", 0f)
+    shader.setSkinning(false)
 
-    drawOpaqueWorld(timeSec, texPack, settings)
+    drawOpaqueWorld(timeSec, cam, texPack, settings)
     onDrawExtraOpaque?.invoke(shader, viewProjMat)
 
-    // Transparent pass (decals, puddles, dust, volumetric shafts, halos)
+    // Transparent pass (decals, contact shadows, puddles, dust, volumetric shafts, halos)
     GLES30.glEnable(GLES30.GL_BLEND)
     GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
     GLES30.glDepthMask(false)
@@ -353,15 +520,15 @@ class StationWorldRenderer(
     GLES30.glDepthMask(true)
     GLES30.glDisable(GLES30.GL_BLEND)
 
-    if (activePostFx) {
-      val vig = 0.30f + (1f - cam.sanityRatio) * 0.42f
+    if (activeFbo) {
+      val vig = if (wantsPostFx) 0.34f + (1f - cam.sanityRatio) * 0.44f else (1f - cam.sanityRatio) * 0.32f
       postFx.renderToScreen(
         screenW = screenW,
         screenH = screenH,
         timeSec = timeSec,
-        bloomStrength = if (settings.bloomEnabled) 0.42f else 0f,
-        chromaticAmount = if (settings.sharpenAndChromaticEnabled) 0.0038f else 0f,
-        grainAmount = if (settings.filmGrainEnabled) 0.032f else 0f,
+        bloomStrength = if (wantsPostFx && settings.bloomEnabled) 0.36f else 0f,
+        chromaticAmount = if (wantsPostFx && settings.sharpenAndChromaticEnabled) 0.0034f else 0f,
+        grainAmount = if (wantsPostFx && settings.filmGrainEnabled) 0.036f else 0f,
         vignetteStrength = vig,
         damageFlash = cam.damageFlash,
       )
@@ -375,38 +542,38 @@ class StationWorldRenderer(
   ) {
     activeLights.clear()
     for (rl in state.roomLights) {
-      var intens = rl.intensity
+      var intens = rl.intensity * 0.82f
       if (rl.flicker) {
         val f = sin(timeSec * 14f + rl.phase) * sin(timeSec * 31f + rl.phase * 0.5f)
-        if (f > 0.52f) intens *= 0.14f
+        if (f > 0.42f) intens *= 0.10f
       }
       val c = Color3.fromHex(rl.colorHex)
-      activeLights.add(DynamicPointLight(rl.x, StationMap.WALL_HEIGHT - 0.62f, rl.z, c.r, c.g, c.b, intens, rl.range))
+      activeLights.add(DynamicPointLight(rl.x, StationMap.WALL_HEIGHT - 0.62f, rl.z, c.r, c.g, c.b, intens, rl.range * 0.88f))
     }
     for (bh in state.bulkheads) {
-      var intens = bh.intensity
+      var intens = bh.intensity * 0.85f
       if (bh.flicker) {
         val f = sin(timeSec * 18f + bh.phase)
-        if (f > 0.6f) intens *= 0.18f
+        if (f > 0.52f) intens *= 0.14f
       }
       val c = Color3.fromHex(bh.colorHex)
-      activeLights.add(DynamicPointLight(bh.x, bh.y, bh.z, c.r, c.g, c.b, intens, 6.4f))
+      activeLights.add(DynamicPointLight(bh.x, bh.y, bh.z, c.r, c.g, c.b, intens, 5.4f))
     }
     for (k in state.keycards) {
       if (!k.collected) {
         val c = Color3.fromHex(k.colorHex)
-        activeLights.add(DynamicPointLight(k.x, k.y + 0.18f, k.z, c.r, c.g, c.b, 1.75f, 4.8f))
+        activeLights.add(DynamicPointLight(k.x, k.y + 0.18f, k.z, c.r, c.g, c.b, 0.72f, 3.4f))
       }
     }
     for (f in state.fuseItems) {
       if (!f.collected) {
-        activeLights.add(DynamicPointLight(f.x, 0.85f, f.z, 1f, 0.70f, 0f, 1.9f, 5.0f))
+        activeLights.add(DynamicPointLight(f.x, 0.85f, f.z, 1f, 0.65f, 0f, 0.85f, 3.6f))
       }
     }
     if (state.serverActive) {
       for (b in state.alarmBeacons) {
         val pulse = 0.5f + 0.5f * sin(timeSec * 8f)
-        activeLights.add(DynamicPointLight(b.cx, StationMap.WALL_HEIGHT - 0.35f, b.cz, 1f, 0.12f, 0.12f, 4.2f * pulse, 15f))
+        activeLights.add(DynamicPointLight(b.cx, StationMap.WALL_HEIGHT - 0.35f, b.cz, 1f, 0.10f, 0.10f, 3.8f * pulse, 14f))
       }
     }
     activeLights.addAll(extra)
@@ -431,6 +598,7 @@ class StationWorldRenderer(
     uvRepeatY: Float = 1f,
     unlit: Boolean = false,
     uvClue: Boolean = false,
+    horrorSkin: Float = 0f,
   ) {
     val p = shader.program
     if (diffuse != null) {
@@ -456,6 +624,54 @@ class StationWorldRenderer(
     p.setVec2("uUvRepeat", uvRepeatX, uvRepeatY)
     p.setInt("uUnlit", if (unlit) 1 else 0)
     p.setFloat("uUvClue", if (uvClue) 1f else 0f)
+    p.setFloat("uHorrorSkin", horrorSkin)
+  }
+
+  fun setMaterialLinear(
+    diffuse: GlTexture? = null,
+    normal: GlTexture? = null,
+    r: Float = 1f,
+    g: Float = 1f,
+    b: Float = 1f,
+    alpha: Float = 1f,
+    emissiveHex: Int = 0x000000,
+    emissiveR: Float = -1f,
+    emissiveG: Float = -1f,
+    emissiveB: Float = -1f,
+    emissiveIntensity: Float = 0f,
+    metallic: Float = 0.25f,
+    roughness: Float = 0.7f,
+    unlit: Boolean = false,
+    horrorSkin: Float = 0f,
+  ) {
+    val p = shader.program
+    if (diffuse != null) {
+      diffuse.bind(0)
+      p.setInt("uHasDiffuse", 1)
+    } else {
+      p.setInt("uHasDiffuse", 0)
+    }
+    if (normal != null) {
+      normal.bind(1)
+      p.setInt("uHasNormal", 1)
+      p.setFloat("uNormalStrength", 1.15f)
+    } else {
+      p.setInt("uHasNormal", 0)
+    }
+    p.setVec4("uBaseColor", r, g, b, alpha)
+    if (emissiveR >= 0f && emissiveG >= 0f && emissiveB >= 0f) {
+      p.setVec3("uEmissiveColor", emissiveR, emissiveG, emissiveB)
+    } else {
+      val ec = Color3.fromHex(emissiveHex)
+      p.setVec3("uEmissiveColor", ec.r, ec.g, ec.b)
+    }
+    p.setFloat("uEmissiveIntensity", emissiveIntensity)
+    p.setFloat("uMetallic", metallic)
+    p.setFloat("uRoughness", roughness)
+    p.setVec2("uUvRepeat", 1f, 1f)
+    p.setInt("uUnlit", if (unlit) 1 else 0)
+    p.setFloat("uUvClue", 0f)
+    p.setFloat("uHorrorSkin", horrorSkin)
   }
 
   fun drawMesh(mesh: GpuMesh) {
@@ -463,15 +679,33 @@ class StationWorldRenderer(
     mesh.draw()
   }
 
-  private fun drawOpaqueWorld(timeSec: Float, texPack: BunkerTexturePack, settings: GraphicsSettings) {
+  fun drawSkinnedMeshStatic(mesh: SkinnedGpuMesh) {
+    shader.setSkinning(false)
+    shader.program.setMat4("uModel", stack.current)
+    mesh.draw()
+  }
+
+  fun drawSkinnedMesh(mesh: SkinnedGpuMesh, bones: FloatArray, boneCount: Int) {
+    shader.program.setMat4("uModel", stack.current)
+    shader.setSkinning(true, bones, boneCount)
+    mesh.draw()
+    shader.setSkinning(false)
+  }
+
+  private fun drawOpaqueWorld(
+    timeSec: Float,
+    cam: CameraRenderState,
+    texPack: BunkerTexturePack,
+    settings: GraphicsSettings,
+  ) {
     val useNormals = settings.preset != GraphicsQualityPreset.PERFORMANCE
 
-    // 1. Floor & Ceiling
+    // 1. Floor & Ceiling (2 draw calls)
     setMaterial(
       diffuse = texPack.floorTex,
       normal = if (useNormals) texPack.floorNormalTex else null,
-      metallic = 0.30f,
-      roughness = 0.65f,
+      metallic = 0.25f,
+      roughness = 0.68f,
     )
     stack.push()
     stack.rotateX(-GlMath.HALF_PI)
@@ -481,8 +715,8 @@ class StationWorldRenderer(
     setMaterial(
       diffuse = texPack.ceilTex,
       normal = if (useNormals) texPack.ceilNormalTex else null,
-      metallic = 0.45f,
-      roughness = 0.68f,
+      metallic = 0.42f,
+      roughness = 0.72f,
     )
     stack.push()
     stack.translate(0f, StationMap.WALL_HEIGHT, 0f)
@@ -490,131 +724,99 @@ class StationWorldRenderer(
     drawMesh(floorPlaneMesh)
     stack.pop()
 
-    // 2. Riveted Bunker Walls
+    // 2. Neighbor-Culled & Batched Riveted Bunker Walls (1 draw call)
     setMaterial(
       diffuse = texPack.wallTex,
       normal = if (useNormals) texPack.wallNormalTex else null,
-      metallic = 0.42f,
-      roughness = 0.68f,
+      metallic = 0.36f,
+      roughness = 0.70f,
     )
-    for (wc in wallCells) {
-      stack.push()
-      stack.translate(wc.x, StationMap.WALL_HEIGHT * 0.5f, wc.z)
-      drawMesh(wallBoxMesh)
-      stack.pop()
-    }
+    stack.push()
+    drawMesh(batchedWallsMesh)
+    stack.pop()
 
-    // 3. Airlock Blast Gates
-    val airlockColor = if (state.serverActive) 0x388e3c else 0x5c1f1f
-    val airlockEmissive = if (state.serverActive) 0x1b5e20 else 0x701414
+    // 3. Batched Static Architectural Metal (Trusses, Pipes, Troffers, Bulkheads, Door Frames, Lockers, Racks - 1 draw call)
+    setMaterial(baseColorHex = 0x26313a, metallic = 0.82f, roughness = 0.34f)
+    stack.push()
+    drawMesh(batchedStaticMetalMesh)
+    stack.pop()
+
+    // 4. Airlock Blast Gates
+    val airlockColor = if (state.serverActive) 0x2e6f32 else 0x4d1818
+    val airlockEmissive = if (state.serverActive) 0x164a1a else 0x5c1010
     setMaterial(
       baseColorHex = airlockColor,
       emissiveHex = airlockEmissive,
-      emissiveIntensity = 1.0f,
+      emissiveIntensity = 0.65f,
       metallic = 0.85f,
       roughness = 0.28f,
     )
     val liftY = state.airlockProgress * 3.8f
     for (ac in airlockCells) {
+      if (!isVisibleFrom(cam, ac.x, ac.z, 1200f)) continue
       stack.push()
       stack.translate(ac.x, StationMap.WALL_HEIGHT * 0.5f + liftY, ac.z)
       drawMesh(airlockDoorMesh)
       stack.pop()
     }
 
-    // 4. Overhead Steel Trusses & Pipes
-    setMaterial(baseColorHex = 0x394752, metallic = 0.85f, roughness = 0.28f)
-    val trussZs = floatArrayOf(2f, 4f, 6f, 8.5f, 13f, 17f)
-    for (gz in trussZs) {
-      val p = StationMap.gridToWorld(10.5f, gz)
-      stack.push()
-      stack.translate(0f, StationMap.WALL_HEIGHT - 0.17f, p.z)
-      drawMesh(trussMesh)
-      stack.pop()
-    }
-    val p8 = StationMap.gridToWorld(10.5f, 8.5f)
-    for (sign in floatArrayOf(-1f, 1f)) {
-      stack.push()
-      stack.translate(0f, StationMap.WALL_HEIGHT - 0.45f, p8.z + sign * 0.9f)
-      stack.rotateZ(GlMath.HALF_PI)
-      drawMesh(pipeMesh)
-      stack.pop()
-    }
-
-    // 5. Suspended Industrial Troffers
+    // 5. Suspended Troffer Rods & Bulbs (culled by distance/frustum)
     state.roomLights.forEachIndexed { idx, cfg ->
+      if (!isVisibleFrom(cam, cfg.x, cfg.z, 950f)) return@forEachIndexed
       stack.push()
       stack.translate(cfg.x, StationMap.WALL_HEIGHT, cfg.z)
       stack.rotateY(cfg.rotY)
 
-      setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.28f)
-      stack.push()
-      stack.translate(0f, -0.03f, 0f)
-      drawMesh(canopyMesh)
-      stack.pop()
-
-      setMaterial(baseColorHex = 0x455460, metallic = 0.88f, roughness = 0.25f)
+      setMaterial(baseColorHex = 0x3b4852, metallic = 0.86f, roughness = 0.28f)
       stack.push(); stack.translate(-0.62f, -0.22f, 0f); drawMesh(rodMesh); stack.pop()
       stack.push(); stack.translate(0.62f, -0.22f, 0f); drawMesh(rodMesh); stack.pop()
 
-      // Hood
       stack.push()
       stack.translate(0f, -0.44f, 0f)
       if (cfg.flicker) stack.rotateZ(if (idx % 2 == 0) 0.068f else -0.058f)
 
-      setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.28f)
-      stack.push(); stack.translate(0f, 0.04f, 0f); drawMesh(hoodSpineMesh); stack.pop()
-      stack.push(); stack.translate(0f, -0.02f, 0.24f); stack.rotateX(-0.44f); drawMesh(hoodSkirtMesh); stack.pop()
-      stack.push(); stack.translate(0f, -0.02f, -0.24f); stack.rotateX(0.44f); drawMesh(hoodSkirtMesh); stack.pop()
-      stack.push(); stack.translate(-0.80f, -0.02f, 0f); drawMesh(endCapMesh); stack.pop()
-      stack.push(); stack.translate(0.80f, -0.02f, 0f); drawMesh(endCapMesh); stack.pop()
-
-      setMaterial(baseColorHex = 0x455460, metallic = 0.88f, roughness = 0.25f)
-      for (bx in floatArrayOf(-0.45f, -0.15f, 0.15f, 0.45f)) {
-        stack.push(); stack.translate(bx, -0.085f, 0f); drawMesh(grilleBarMesh); stack.pop()
-      }
-
-      var tubeGlow = 1.6f
-      if (cfg.flicker && sin(timeSec * 14f + cfg.phase) > 0.55f) tubeGlow = 0.2f
-      setMaterial(baseColorHex = 0xffffff, emissiveHex = cfg.colorHex, emissiveIntensity = tubeGlow, unlit = true)
+      var tubeGlow = 1.15f
+      if (cfg.flicker && sin(timeSec * 14f + cfg.phase) > 0.48f) tubeGlow = 0.14f
+      setMaterial(baseColorHex = 0xeff5f2, emissiveHex = cfg.colorHex, emissiveIntensity = tubeGlow, unlit = true)
       stack.push(); stack.translate(0f, -0.035f, 0.09f); stack.rotateZ(GlMath.HALF_PI); drawMesh(tubeMesh); stack.pop()
 
-      setMaterial(baseColorHex = 0x3b444b, emissiveHex = cfg.colorHex, emissiveIntensity = if (cfg.flicker) 0.22f else tubeGlow, unlit = !cfg.flicker)
+      setMaterial(baseColorHex = 0x2d353b, emissiveHex = cfg.colorHex, emissiveIntensity = if (cfg.flicker) 0.16f else tubeGlow * 0.85f, unlit = !cfg.flicker)
       stack.push(); stack.translate(0f, -0.035f, -0.09f); stack.rotateZ(GlMath.HALF_PI); drawMesh(tubeMesh); stack.pop()
 
       stack.pop()
       stack.pop()
     }
 
-    // 6. Wall Bulkheads & Alarm Beacons
+    // 6. Wall Bulkhead Domes & Cages + Alarm Beacons (culled)
     for (bh in state.bulkheads) {
+      if (!isVisibleFrom(cam, bh.x, bh.z, 850f)) continue
       stack.push()
       stack.translate(bh.x, bh.y, bh.z)
       stack.rotateY(bh.rotY)
-      setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.28f)
-      drawMesh(bulkheadBaseMesh)
 
-      val glow = if (bh.flicker && sin(timeSec * 18f + bh.phase) > 0.6f) 0.25f else 1.7f
-      setMaterial(baseColorHex = 0xffffff, emissiveHex = bh.colorHex, emissiveIntensity = glow, unlit = true)
+      val glow = if (bh.flicker && sin(timeSec * 18f + bh.phase) > 0.55f) 0.18f else 1.25f
+      setMaterial(baseColorHex = 0xeeeeee, emissiveHex = bh.colorHex, emissiveIntensity = glow, unlit = true)
       stack.push(); stack.translate(0f, 0f, 0.05f); stack.scale(0.85f, 1.35f, 0.55f); drawMesh(bulkheadDomeMesh); stack.pop()
 
-      setMaterial(baseColorHex = 0x455460, metallic = 0.88f, roughness = 0.25f)
+      setMaterial(baseColorHex = 0x3b4852, metallic = 0.88f, roughness = 0.25f)
       stack.push(); stack.translate(0f, 0f, 0.08f); stack.scale(0.9f, 1.38f, 1f); drawMesh(bulkheadCageMesh); stack.pop()
       stack.pop()
     }
 
     for (b in state.alarmBeacons) {
+      if (!isVisibleFrom(cam, b.cx, b.cz, 950f)) continue
       setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.28f)
       stack.push(); stack.translate(b.cx, StationMap.WALL_HEIGHT - 0.06f, b.cz); drawMesh(beaconHousingMesh); stack.pop()
 
-      val strobe = if (state.serverActive) 0.6f + 1.4f * (0.5f + 0.5f * sin(timeSec * 8f)) else 0.35f
+      val strobe = if (state.serverActive) 0.45f + 1.25f * (0.5f + 0.5f * sin(timeSec * 8f)) else 0.22f
       setMaterial(baseColorHex = 0x3b0808, emissiveHex = 0xff1e1e, emissiveIntensity = strobe, unlit = state.serverActive)
       stack.push(); stack.translate(b.cx, StationMap.WALL_HEIGHT - 0.16f, b.cz); drawMesh(beaconDomeMesh); stack.pop()
     }
 
     // 7. Room Signage Plaques
     state.roomSigns.forEachIndexed { idx, s ->
-      setMaterial(diffuse = signTextures.getOrNull(idx), unlit = true)
+      if (!isVisibleFrom(cam, s.x, s.z, 750f)) return@forEachIndexed
+      setMaterial(diffuse = signTextures.getOrNull(idx), unlit = false, emissiveHex = s.accentHex, emissiveIntensity = 0.25f)
       stack.push()
       stack.translate(s.x, 3.45f, s.z)
       stack.rotateY(s.rotY)
@@ -622,96 +824,90 @@ class StationWorldRenderer(
       stack.pop()
     }
 
-    // 8. Rich Room Props (Security Desk, Archway, Beds, Autopsy, Tank, Racks, Terminal, Generator Turbine)
-    setMaterial(baseColorHex = 0x5c6d7a, metallic = 0.85f, roughness = 0.24f)
-    stack.push(); stack.translate(state.secDeskPos.x, 0.45f, state.secDeskPos.z); drawMesh(deskMesh); stack.pop()
-    setMaterial(baseColorHex = 0x162026, emissiveHex = 0x22cc66, emissiveIntensity = 1.2f)
-    stack.push(); stack.translate(state.secDeskPos.x - 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
-    stack.push(); stack.translate(state.secDeskPos.x + 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
-
-    setMaterial(baseColorHex = 0x5c6d7a, metallic = 0.85f, roughness = 0.24f)
-    stack.push(); stack.translate(state.archPos.x, 3.6f, state.archPos.z); drawMesh(archTopMesh); stack.pop()
+    // 8. Room Dynamic / Detail Props (CRTs, Beds, Autopsy, Bio Specimen, Rack LEDs, Terminal, Generator Turbine, Fuse Slots)
+    if (isVisibleFrom(cam, state.secDeskPos.x, state.secDeskPos.z, 750f)) {
+      setMaterial(baseColorHex = 0x121a1e, emissiveHex = 0x19994a, emissiveIntensity = 0.72f)
+      stack.push(); stack.translate(state.secDeskPos.x - 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
+      stack.push(); stack.translate(state.secDeskPos.x + 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
+    }
 
     for (bp in state.hospitalBedPositions) {
+      if (!isVisibleFrom(cam, bp.x, bp.z, 700f)) continue
       stack.push()
       stack.translate(bp.x, 0f, bp.z)
       stack.rotateY(0.2f)
-      setMaterial(baseColorHex = 0x5c6d7a, metallic = 0.85f, roughness = 0.24f)
+      setMaterial(baseColorHex = 0x45525c, metallic = 0.85f, roughness = 0.28f)
       stack.push(); stack.translate(0f, 0.55f, 0f); drawMesh(bedFrameMesh); stack.pop()
-      setMaterial(baseColorHex = 0x919b96, metallic = 0.1f, roughness = 0.85f)
+      setMaterial(baseColorHex = 0x767f7a, metallic = 0.08f, roughness = 0.88f)
       stack.push(); stack.translate(0f, 0.70f, 0f); drawMesh(bedMattressMesh); stack.pop()
       stack.pop()
     }
 
-    setMaterial(baseColorHex = 0x5c6d7a, metallic = 0.85f, roughness = 0.24f)
-    stack.push(); stack.translate(state.morgTablePos.x, 0.45f, state.morgTablePos.z); drawMesh(autopsyMesh); stack.pop()
-
-    // Bio-containment specimen core
-    setMaterial(baseColorHex = 0x0e2418, roughness = 0.7f)
-    stack.push()
-    stack.translate(state.bioTankPos.x - 0.65f, 1.5f + sin(timeSec * 1.4f) * 0.08f, state.bioTankPos.z)
-    drawMesh(specimenMesh)
-    stack.pop()
-
-    // Server racks & LEDs + Main Terminal
-    state.serverRackPositions.forEachIndexed { idx, rp ->
-      setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.26f)
-      stack.push(); stack.translate(rp.x, 1.3f, rp.z); drawMesh(rackMesh); stack.pop()
-
-      val ledHex = if (idx == 0 || state.serverActive) 0x39ff88 else 0xe53935
-      setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 1.4f, unlit = true)
-      stack.push(); stack.translate(rp.x, 1.95f, rp.z + 0.44f); drawMesh(rackLedMesh); stack.pop()
+    if (isVisibleFrom(cam, state.morgTablePos.x, state.morgTablePos.z, 700f)) {
+      setMaterial(baseColorHex = 0x4b5963, metallic = 0.85f, roughness = 0.26f)
+      stack.push(); stack.translate(state.morgTablePos.x, 0.45f, state.morgTablePos.z); drawMesh(autopsyMesh); stack.pop()
     }
 
-    setMaterial(baseColorHex = 0x24303a, metallic = 0.82f, roughness = 0.28f)
-    stack.push(); stack.translate(state.serverTerminalPos.x, 0.625f, state.serverTerminalPos.z); drawMesh(termConsoleMesh); stack.pop()
-    val termTex = if (state.serverActive) texPack.termActiveTex else texPack.termIdleTex
-    setMaterial(diffuse = termTex, unlit = true)
-    stack.push(); stack.translate(state.serverTerminalPos.x, 1.56f, state.serverTerminalPos.z + 0.16f); drawMesh(termScreenMesh); stack.pop()
-
-    // Generator Turbine (rotates faster when fuses installed / active)
-    val spinAngle = timeSec * (0.4f + state.fusesInstalled * 1.6f)
-    setMaterial(baseColorHex = 0x5c6d7a, metallic = 0.85f, roughness = 0.24f)
-    stack.push()
-    stack.translate(state.genTurbinePos.x, 1.05f, state.genTurbinePos.z)
-    stack.rotateZ(GlMath.HALF_PI)
-    stack.rotateY(spinAngle)
-    drawMesh(turbineMesh)
-    stack.pop()
-
-    // Main Fuse Panel
-    setMaterial(baseColorHex = 0x34444e, metallic = 0.82f, roughness = 0.3f)
-    stack.push(); stack.translate(state.panelPos.x, 1.5f, state.panelPos.z); drawMesh(panelBoxMesh); stack.pop()
-    for (i in 0 until 3) {
-      val installed = i < state.fusesInstalled
-      val col = if (installed) 0x39ff88 else 0xe53935
-      setMaterial(baseColorHex = 0x111111, emissiveHex = col, emissiveIntensity = 1.5f, unlit = true)
+    if (isVisibleFrom(cam, state.bioTankPos.x, state.bioTankPos.z, 700f)) {
+      setMaterial(baseColorHex = 0x0b1d14, roughness = 0.65f)
       stack.push()
-      stack.translate(state.panelPos.x + (i - 1) * 0.28f, 1.62f, state.panelPos.z + 0.26f)
-      drawMesh(fuseSlotMesh)
+      stack.translate(state.bioTankPos.x - 0.65f, 1.5f + sin(timeSec * 1.4f) * 0.08f, state.bioTankPos.z)
+      drawMesh(specimenMesh)
       stack.pop()
     }
 
-    // 9. Hinged Double-Leaf Armored Security Doors
+    state.serverRackPositions.forEachIndexed { idx, rp ->
+      if (!isVisibleFrom(cam, rp.x, rp.z, 700f)) return@forEachIndexed
+      val ledHex = if (idx == 0 || state.serverActive) 0x2de074 else 0xc62828
+      setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 0.95f, unlit = true)
+      stack.push(); stack.translate(rp.x, 1.95f, rp.z + 0.44f); drawMesh(rackLedMesh); stack.pop()
+    }
+
+    if (isVisibleFrom(cam, state.serverTerminalPos.x, state.serverTerminalPos.z, 800f)) {
+      setMaterial(baseColorHex = 0x202b34, metallic = 0.82f, roughness = 0.28f)
+      stack.push(); stack.translate(state.serverTerminalPos.x, 0.625f, state.serverTerminalPos.z); drawMesh(termConsoleMesh); stack.pop()
+      val termTex = if (state.serverActive) texPack.termActiveTex else texPack.termIdleTex
+      setMaterial(diffuse = termTex, unlit = true)
+      stack.push(); stack.translate(state.serverTerminalPos.x, 1.56f, state.serverTerminalPos.z + 0.16f); drawMesh(termScreenMesh); stack.pop()
+    }
+
+    if (isVisibleFrom(cam, state.genTurbinePos.x, state.genTurbinePos.z, 850f)) {
+      val spinAngle = timeSec * (0.4f + state.fusesInstalled * 1.6f)
+      setMaterial(baseColorHex = 0x4b5963, metallic = 0.85f, roughness = 0.26f)
+      stack.push()
+      stack.translate(state.genTurbinePos.x, 1.05f, state.genTurbinePos.z)
+      stack.rotateZ(GlMath.HALF_PI)
+      stack.rotateY(spinAngle)
+      drawMesh(turbineMesh)
+      stack.pop()
+    }
+
+    if (isVisibleFrom(cam, state.panelPos.x, state.panelPos.z, 800f)) {
+      for (i in 0 until 3) {
+        val installed = i < state.fusesInstalled
+        val col = if (installed) 0x2de074 else 0xc62828
+        setMaterial(baseColorHex = 0x111111, emissiveHex = col, emissiveIntensity = 1.05f, unlit = true)
+        stack.push()
+        stack.translate(state.panelPos.x + (i - 1) * 0.28f, 1.62f, state.panelPos.z + 0.26f)
+        drawMesh(fuseSlotMesh)
+        stack.pop()
+      }
+    }
+
+    // 9. Hinged Double-Leaf Armored Security Doors (leaves + status LEDs; frames batched)
     state.doors.forEachIndexed { idx, d ->
+      if (!isVisibleFrom(cam, d.x, d.z, 900f)) return@forEachIndexed
       stack.push()
       stack.translate(d.x, 0f, d.z)
       stack.rotateY(d.rotY)
 
-      setMaterial(baseColorHex = 0x222c34, metallic = 0.86f, roughness = 0.28f)
-      stack.push(); stack.translate(-2.11f, StationMap.WALL_HEIGHT * 0.5f, 0f); drawMesh(jambMesh); stack.pop()
-      stack.push(); stack.translate(2.11f, StationMap.WALL_HEIGHT * 0.5f, 0f); drawMesh(jambMesh); stack.pop()
-      stack.push(); stack.translate(0f, 2.95f + (StationMap.WALL_HEIGHT - 2.95f) * 0.5f, 0f); drawMesh(transomMesh); stack.pop()
-
       val ledHex = when {
-        d.unlocked -> 0x39ff88
+        d.unlocked -> 0x2de074
         d.reqKeycard == 1 -> 0x29b6f6
         else -> 0xff3b30
       }
       for (zOff in floatArrayOf(-0.33f, 0.33f)) {
-        setMaterial(baseColorHex = 0x222c34, metallic = 0.86f, roughness = 0.28f)
-        stack.push(); stack.translate(1.58f, 1.38f, zOff); drawMesh(readerBoxMesh); stack.pop()
-        setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 1.4f, unlit = true)
+        setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 1.05f, unlit = true)
         stack.push(); stack.translate(1.58f, 1.48f, zOff); drawMesh(readerLedMesh); stack.pop()
       }
 
@@ -722,14 +918,13 @@ class StationWorldRenderer(
         metallic = 0.78f,
         roughness = 0.34f,
       )
-      // Left hinged leaf
       stack.push()
       stack.translate(-1.42f, 1.47f, 0f)
       stack.rotateY(-swingAngle)
       stack.translate(0.705f, 0f, 0f)
       drawMesh(doorLeafMesh)
       stack.pop()
-      // Right hinged leaf
+
       stack.push()
       stack.translate(1.42f, 1.47f, 0f)
       stack.rotateY(swingAngle)
@@ -740,33 +935,26 @@ class StationWorldRenderer(
       stack.pop()
     }
 
-    // 10. Interactive Lockers
+    // 10. Interactive Locker Doors (shells batched)
     for (lk in state.lockers) {
+      if (!isVisibleFrom(cam, lk.x, lk.z, 680f)) continue
       stack.push()
       stack.translate(lk.x, 0f, lk.z)
       stack.rotateY(lk.yaw)
-
-      setMaterial(baseColorHex = 0x10161b, metallic = 0.5f, roughness = 0.78f)
-      stack.push(); stack.translate(0f, 1.125f, -0.38f); drawMesh(lockerBackMesh); stack.pop()
-      stack.push(); stack.translate(-0.42f, 1.125f, 0f); drawMesh(lockerSideMesh); stack.pop()
-      stack.push(); stack.translate(0.42f, 1.125f, 0f); drawMesh(lockerSideMesh); stack.pop()
-      stack.push(); stack.translate(0f, 2.22f, 0f); drawMesh(lockerCapMesh); stack.pop()
-
-      setMaterial(diffuse = texPack.lockerTex, metallic = 0.72f, roughness = 0.32f)
+      setMaterial(diffuse = texPack.lockerTex, metallic = 0.72f, roughness = 0.34f)
       stack.push()
       stack.translate(-0.42f, 1.12f, 0.40f)
       stack.rotateY(-lk.openProgress * 1.5f)
       stack.translate(0.42f, 0f, 0f)
       drawMesh(lockerFrontMesh)
       stack.pop()
-
       stack.pop()
     }
 
-    // 11. Collectibles (Lore Boxes, Fuses, Clue Notes, Keycards, Supplies)
+    // 11. Collectibles (Lore Boxes, Fuses, Clue Notes, Keycards, Supplies — subtle eerie glints)
     for (lore in state.loreItems) {
-      if (lore.collected) continue
-      setMaterial(baseColorHex = 0x00e5ff, emissiveHex = 0x00c8e8, emissiveIntensity = 1.5f, metallic = 0.5f)
+      if (lore.collected || !isVisibleFrom(cam, lore.x, lore.z, 520f)) continue
+      setMaterial(baseColorHex = 0x168092, emissiveHex = 0x0b5260, emissiveIntensity = 0.45f, metallic = 0.55f, roughness = 0.3f)
       stack.push()
       stack.translate(lore.x, 0.96f + sin(timeSec * 2.2f) * 0.04f, lore.z)
       stack.rotateY(timeSec * 0.8f)
@@ -775,8 +963,8 @@ class StationWorldRenderer(
     }
 
     for (fuse in state.fuseItems) {
-      if (fuse.collected) continue
-      setMaterial(baseColorHex = 0xffb300, emissiveHex = 0xff9800, emissiveIntensity = 1.5f, metallic = 0.65f, roughness = 0.25f)
+      if (fuse.collected || !isVisibleFrom(cam, fuse.x, fuse.z, 520f)) continue
+      setMaterial(baseColorHex = 0xc68214, emissiveHex = 0x8c5206, emissiveIntensity = 0.50f, metallic = 0.65f, roughness = 0.25f)
       stack.push()
       stack.translate(fuse.x, 0.72f + sin(timeSec * 2.6f) * 0.05f, fuse.z)
       stack.rotateY(timeSec * 1.2f)
@@ -786,8 +974,8 @@ class StationWorldRenderer(
     }
 
     state.clueItems.forEachIndexed { idx, c ->
-      if (c.discovered) return@forEachIndexed
-      setMaterial(diffuse = clueTextures.getOrNull(idx), emissiveHex = 0x52462c, emissiveIntensity = 0.85f)
+      if (c.discovered || !isVisibleFrom(cam, c.x, c.z, 480f)) return@forEachIndexed
+      setMaterial(diffuse = clueTextures.getOrNull(idx), emissiveHex = 0x3b321f, emissiveIntensity = 0.35f)
       stack.push()
       stack.translate(c.x, 1.35f, c.z)
       stack.rotateY(sin(timeSec * 1.1f + idx) * 0.25f)
@@ -796,8 +984,8 @@ class StationWorldRenderer(
     }
 
     state.keycards.forEachIndexed { idx, k ->
-      if (k.collected) return@forEachIndexed
-      setMaterial(diffuse = keycardTextures.getOrNull(idx), emissiveHex = k.colorHex, emissiveIntensity = 0.6f, metallic = 0.45f, roughness = 0.25f)
+      if (k.collected || !isVisibleFrom(cam, k.x, k.z, 480f)) return@forEachIndexed
+      setMaterial(diffuse = keycardTextures.getOrNull(idx), emissiveHex = k.colorHex, emissiveIntensity = 0.38f, metallic = 0.45f, roughness = 0.25f)
       stack.push()
       stack.translate(k.x, k.y + sin(timeSec * 2.8f + idx) * 0.04f, k.z)
       stack.rotateY(timeSec * 1.4f)
@@ -806,15 +994,15 @@ class StationWorldRenderer(
     }
 
     for (s in state.supplyItems) {
-      if (s.collected) continue
+      if (s.collected || !isVisibleFrom(cam, s.x, s.z, 480f)) continue
       val (col, emi, mesh) = when (s.type) {
-        SupplyType.BATTERY -> Triple(0x39ff88, 0x26b863, supplyBattMesh)
-        SupplyType.MEDKIT -> Triple(0xff5252, 0xc62828, supplyMedMesh)
-        SupplyType.FLARE -> Triple(0xff6e40, 0xd84315, supplyBattMesh)
-        SupplyType.TASER -> Triple(0x00e5ff, 0x0091ea, supplyTaserMesh)
-        SupplyType.PILL -> Triple(0x64b5f6, 0x3888d4, supplyPillMesh)
+        SupplyType.BATTERY -> Triple(0x28995a, 0x165e34, supplyBattMesh)
+        SupplyType.MEDKIT -> Triple(0xb22d2d, 0x6e1414, supplyMedMesh)
+        SupplyType.FLARE -> Triple(0xbf4d28, 0x7a240a, supplyBattMesh)
+        SupplyType.TASER -> Triple(0x168da8, 0x0b5268, supplyTaserMesh)
+        SupplyType.PILL -> Triple(0x3b76a8, 0x1e4366, supplyPillMesh)
       }
-      setMaterial(baseColorHex = col, emissiveHex = emi, emissiveIntensity = 1.45f, roughness = 0.24f)
+      setMaterial(baseColorHex = col, emissiveHex = emi, emissiveIntensity = 0.45f, roughness = 0.28f)
       stack.push()
       stack.translate(s.x, 0.62f + sin(timeSec * 2.4f + s.x) * 0.04f, s.z)
       stack.rotateY(timeSec * 1.1f)
@@ -832,6 +1020,7 @@ class StationWorldRenderer(
     // Blood Floor Stains
     setMaterial(diffuse = texPack.stainTex, alpha = 0.88f, unlit = false)
     for ((pos, rotZ) in state.stainPositions) {
+      if (!isVisibleFrom(cam, pos.x, pos.z, 620f)) continue
       stack.push()
       stack.translate(pos.x, 0.015f, pos.z)
       stack.rotateX(-GlMath.HALF_PI)
@@ -842,12 +1031,13 @@ class StationWorldRenderer(
 
     // Wet Puddles
     setMaterial(
-      baseColorHex = 0x0b141a,
-      alpha = 0.58f,
+      baseColorHex = 0x091015,
+      alpha = 0.62f,
       metallic = if (settings.reflectionsEnabled) 0.85f else 0.45f,
       roughness = 0.08f,
     )
     for (p in state.puddleZones) {
+      if (!isVisibleFrom(cam, p.x, p.z, 680f)) continue
       stack.push()
       stack.translate(p.x, 0.01f, p.z)
       stack.rotateX(-GlMath.HALF_PI)
@@ -858,24 +1048,27 @@ class StationWorldRenderer(
     }
 
     // Bio-containment green tank cylinder
-    setMaterial(
-      baseColorHex = 0x2ecc71,
-      alpha = 0.55f,
-      emissiveHex = 0x1e8449,
-      emissiveIntensity = 0.8f,
-      roughness = 0.12f,
-    )
-    stack.push()
-    stack.translate(state.bioTankPos.x - 0.65f, 1.45f, state.bioTankPos.z)
-    drawMesh(tankGlassMesh)
-    stack.pop()
+    if (isVisibleFrom(cam, state.bioTankPos.x, state.bioTankPos.z, 720f)) {
+      setMaterial(
+        baseColorHex = 0x1e8449,
+        alpha = 0.52f,
+        emissiveHex = 0x11522b,
+        emissiveIntensity = 0.55f,
+        roughness = 0.12f,
+      )
+      stack.push()
+      stack.translate(state.bioTankPos.x - 0.65f, 1.45f, state.bioTankPos.z)
+      drawMesh(tankGlassMesh)
+      stack.pop()
+    }
 
     // Wall Blood Graffiti & UV Clues
     state.wallDecals.forEachIndexed { idx, dc ->
+      if (!isVisibleFrom(cam, dc.x, dc.z, 620f)) return@forEachIndexed
       setMaterial(
         diffuse = decalTextures.getOrNull(idx),
         alpha = if (dc.isUv) 0.95f else 0.88f,
-        unlit = !dc.isUv,
+        unlit = false,
         uvClue = dc.isUv,
       )
       stack.push()
@@ -890,18 +1083,19 @@ class StationWorldRenderer(
 
     if (settings.volumetricBeamEnabled) {
       state.roomLights.forEachIndexed { idx, rl ->
+        if (!isVisibleFrom(cam, rl.x, rl.z, 720f)) return@forEachIndexed
         if (idx % 2 == 0 || !rl.flicker) {
-          setMaterial(baseColorHex = rl.colorHex, alpha = 0.034f, unlit = true)
+          setMaterial(baseColorHex = rl.colorHex, alpha = 0.028f, unlit = true)
           stack.push()
           stack.translate(rl.x, StationMap.WALL_HEIGHT - 1.98f, rl.z)
           drawMesh(shaftMesh)
           stack.pop()
         }
-        setMaterial(diffuse = texPack.haloTex, baseColorHex = rl.colorHex, alpha = 0.22f, unlit = true)
+        setMaterial(diffuse = texPack.haloTex, baseColorHex = rl.colorHex, alpha = 0.16f, unlit = true)
         stack.push()
         stack.translate(rl.x, StationMap.WALL_HEIGHT - 0.50f, rl.z)
         stack.rotateY(GlMath.atan2Yaw(cam.pos.x - rl.x, cam.pos.z - rl.z))
-        stack.scale(2.9f, 1.25f, 1f)
+        stack.scale(2.7f, 1.15f, 1f)
         drawMesh(haloMesh)
         stack.pop()
       }
@@ -909,16 +1103,15 @@ class StationWorldRenderer(
 
     // Floating dust motes (skipped on PERFORMANCE preset)
     if (settings.preset != GraphicsQualityPreset.PERFORMANCE) {
-      setMaterial(diffuse = texPack.haloTex, baseColorHex = 0xdff5ea, alpha = 0.32f, unlit = true)
-      val count = if (settings.preset == GraphicsQualityPreset.LOW) 45 else 110
+      setMaterial(diffuse = texPack.haloTex, baseColorHex = 0xc6d4cc, alpha = 0.24f, unlit = true)
+      val count = if (settings.preset == GraphicsQualityPreset.LOW) 40 else 95
       val dust = state.dustPositions
       for (i in 0 until count) {
         val dx = dust[i * 3]
         val dy = dust[i * 3 + 1] + sin(timeSec * 0.7f + i) * 0.12f
         val dz = dust[i * 3 + 2]
-        // Only draw dust near player to stay super fast
         val dSq = (dx - cam.pos.x) * (dx - cam.pos.x) + (dz - cam.pos.z) * (dz - cam.pos.z)
-        if (dSq > 144f) continue
+        if (dSq > 120f) continue
         stack.push()
         stack.translate(dx, dy, dz)
         stack.rotateY(GlMath.atan2Yaw(cam.pos.x - dx, cam.pos.z - dz))
@@ -931,6 +1124,7 @@ class StationWorldRenderer(
   }
 
   fun dispose() {
+    glbCache.disposeAll()
     meshes.disposeAll()
     textures.disposeAll()
     shader.dispose()
@@ -964,6 +1158,11 @@ class BunkerGlRenderer(
 
   @Volatile private var glReady = false
   @Volatile private var glFailed = false
+  @Volatile private var pendingReinit = false
+
+  fun requestGlReinit() {
+    pendingReinit = true
+  }
 
   private fun reportGlFailure(phase: String, t: Throwable) {
     Log.e("BunkerGlRenderer", "GL error during $phase", t)
@@ -975,15 +1174,20 @@ class BunkerGlRenderer(
     }
   }
 
+  private fun performGlInit() {
+    if (hubRenderer != null) {
+      hubRenderer.initGlResources(graphicsSettings)
+    } else {
+      worldRenderer.initGlResources(graphicsSettings)
+    }
+    onInitExtraGl?.invoke(worldRenderer)
+  }
+
   override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
     try {
       glFailed = false
-      if (hubRenderer != null) {
-        hubRenderer.initGlResources(graphicsSettings)
-      } else {
-        worldRenderer.initGlResources(graphicsSettings)
-      }
-      onInitExtraGl?.invoke(worldRenderer)
+      pendingReinit = false
+      performGlInit()
       lastNanos = System.nanoTime()
       glReady = true
     } catch (t: Throwable) {
@@ -1005,6 +1209,10 @@ class BunkerGlRenderer(
       return
     }
     try {
+      if (pendingReinit) {
+        pendingReinit = false
+        performGlInit()
+      }
       val now = System.nanoTime()
       val dt = ((now - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.08f)
       lastNanos = now

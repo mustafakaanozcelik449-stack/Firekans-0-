@@ -20,19 +20,69 @@ class AbsurdChaosGpuAssets(
   lowMemoryMode: Boolean = false,
 ) {
   private val texSize = if (lowMemoryMode) 128 else 256
-  private val aniso = if (lowMemoryMode) 2 else 4
+  private val aniso = if (lowMemoryMode) 1 else 4
 
-  val woodPair: MaterialTexPair = CharacterTextures.createWoodBarkPair(textures, size = texSize)
-  val cactusPair: MaterialTexPair = CharacterTextures.createCactusPair(textures, size = texSize)
-  val chitinPair: MaterialTexPair = CharacterTextures.createChitinPair(textures, 0x38201b, 0xff1744, size = texSize, anisotropy = aniso)
-  val flyChitinPair: MaterialTexPair = CharacterTextures.createChitinPair(textures, 0x1b4d24, 0x76ff03, size = texSize, anisotropy = aniso)
-  val wingTex: GlTexture = textures.track(GlTexture(CharacterTextures.createWingMembraneBitmap(0x76ff03, size = texSize), repeat = false, anisotropyLevel = aniso))
-  val suitDoctorPair: MaterialTexPair = CharacterTextures.createTacticalSuitPair(textures, 0xf2f4f7, 0x0288d1, size = texSize, anisotropy = aniso)
-  val suitDivaPair: MaterialTexPair = CharacterTextures.createTacticalSuitPair(textures, 0xd838f2, 0xffd740, size = texSize, anisotropy = aniso)
-  val suitKongrePair: MaterialTexPair = CharacterTextures.createTacticalSuitPair(textures, 0x1a237e, 0xd50000, size = texSize, anisotropy = aniso)
-  val skinPair: MaterialTexPair = CharacterTextures.createDetailedSkinPair(textures, 0xf7cbb2, 0xd8a184, size = texSize)
-  val paleSkinPair: MaterialTexPair = CharacterTextures.createDetailedSkinPair(textures, 0xe1e7ea, 0x9aa9b2, size = texSize)
-  val armorPair: MaterialTexPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+  val woodPair: MaterialTexPair
+  val cactusPair: MaterialTexPair
+  val chitinPair: MaterialTexPair
+  val flyChitinPair: MaterialTexPair
+  val wingTex: GlTexture
+  val suitDoctorPair: MaterialTexPair
+  val suitDivaPair: MaterialTexPair
+  val suitKongrePair: MaterialTexPair
+  val skinPair: MaterialTexPair
+  val paleSkinPair: MaterialTexPair
+  val armorPair: MaterialTexPair
+
+  init {
+    var wPair: MaterialTexPair
+    var cPair: MaterialTexPair
+    var chPair: MaterialTexPair
+    var fChPair: MaterialTexPair
+    var wTex: GlTexture
+    var docPair: MaterialTexPair
+    var divPair: MaterialTexPair
+    var konPair: MaterialTexPair
+    var skPair: MaterialTexPair
+    var pSkPair: MaterialTexPair
+    var arPair: MaterialTexPair
+    try {
+      wPair = CharacterTextures.createWoodBarkPair(textures, size = texSize)
+      cPair = CharacterTextures.createCactusPair(textures, size = texSize)
+      chPair = CharacterTextures.createChitinPair(textures, 0x38201b, 0xff1744, size = texSize, anisotropy = aniso)
+      fChPair = CharacterTextures.createChitinPair(textures, 0x1b4d24, 0x76ff03, size = texSize, anisotropy = aniso)
+      wTex = textures.track(GlTexture(CharacterTextures.createWingMembraneBitmap(0x76ff03, size = texSize), repeat = false, anisotropyLevel = aniso))
+      docPair = CharacterTextures.createTacticalSuitPair(textures, 0xf2f4f7, 0x0288d1, size = texSize, anisotropy = aniso)
+      divPair = CharacterTextures.createTacticalSuitPair(textures, 0xd838f2, 0xffd740, size = texSize, anisotropy = aniso)
+      konPair = CharacterTextures.createTacticalSuitPair(textures, 0x1a237e, 0xd50000, size = texSize, anisotropy = aniso)
+      skPair = CharacterTextures.createDetailedSkinPair(textures, 0xf7cbb2, 0xd8a184, size = texSize)
+      pSkPair = CharacterTextures.createDetailedSkinPair(textures, 0xe1e7ea, 0x9aa9b2, size = texSize)
+      arPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+    } catch (_: OutOfMemoryError) {
+      wPair = CharacterTextures.createWoodBarkPair(textures, size = 128)
+      cPair = CharacterTextures.createCactusPair(textures, size = 128)
+      chPair = CharacterTextures.createChitinPair(textures, 0x38201b, 0xff1744, size = 128, anisotropy = 1)
+      fChPair = CharacterTextures.createChitinPair(textures, 0x1b4d24, 0x76ff03, size = 128, anisotropy = 1)
+      wTex = textures.track(GlTexture(CharacterTextures.createWingMembraneBitmap(0x76ff03, size = 128), repeat = false, anisotropyLevel = 1))
+      docPair = CharacterTextures.createTacticalSuitPair(textures, 0xf2f4f7, 0x0288d1, size = 128, anisotropy = 1)
+      divPair = CharacterTextures.createTacticalSuitPair(textures, 0xd838f2, 0xffd740, size = 128, anisotropy = 1)
+      konPair = CharacterTextures.createTacticalSuitPair(textures, 0x1a237e, 0xd50000, size = 128, anisotropy = 1)
+      skPair = CharacterTextures.createDetailedSkinPair(textures, 0xf7cbb2, 0xd8a184, size = 128)
+      pSkPair = CharacterTextures.createDetailedSkinPair(textures, 0xe1e7ea, 0x9aa9b2, size = 128)
+      arPair = CharacterTextures.createRustedArmorPair(textures, size = 128, anisotropy = 1)
+    }
+    woodPair = wPair
+    cactusPair = cPair
+    chitinPair = chPair
+    flyChitinPair = fChPair
+    wingTex = wTex
+    suitDoctorPair = docPair
+    suitDivaPair = divPair
+    suitKongrePair = konPair
+    skinPair = skPair
+    paleSkinPair = pSkPair
+    armorPair = arPair
+  }
 
   val roundedBox: GpuMesh = meshes.track(SculptedMeshes.createRoundedBox(1f, 1f, 1f, power = 0.26f, rings = 10, sectors = 18))
   val torso: GpuMesh = meshes.track(SculptedMeshes.createHumanTorso(female = false))

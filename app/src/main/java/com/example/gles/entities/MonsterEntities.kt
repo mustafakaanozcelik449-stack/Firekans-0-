@@ -64,6 +64,8 @@ abstract class BaseMonster(
   var grabYaw: Float = 0f
   var grabBiteProgress: Float = 0f
 
+  val animState = com.example.gles.core.EntityAnimState()
+
   fun applyTaserStun(duration: Float = 4.5f) {
     stunTimer = max(stunTimer, duration)
     shockTimer = max(shockTimer, duration)
@@ -405,13 +407,13 @@ class GolgeStalker(waypoints: List<WorldXZ>) : BaseMonster(
   }
 
   override fun drawTransparent(renderer: StationWorldRenderer, assets: MonsterGpuAssets, t: Float) {
-    if (grabActive) return
-    val pulse = 1f + ((t * (if (state == "CHASE") 3.2f else 1.2f)) % 1f) * 2.6f
-    val alpha = max(0.05f, 0.55f - (pulse - 1f) * 0.2f)
-    renderer.setMaterial(baseColorHex = 0x00f0ff, alpha = alpha, emissiveHex = 0x00f0ff, emissiveIntensity = 1.5f, unlit = true)
+    if (grabActive || state == "PATROL") return
+    val pulse = 1f + ((t * (if (state == "CHASE") 2.6f else 1.1f)) % 1f) * 2.2f
+    val alpha = max(0.03f, 0.22f - (pulse - 1f) * 0.09f)
+    renderer.setMaterial(baseColorHex = 0x3b6c76, alpha = alpha, emissiveHex = 0x2c5660, emissiveIntensity = 0.55f, unlit = true)
     val st = renderer.stack
     st.push()
-    st.translate(x, 0.08f, z)
+    st.translate(x, 0.06f, z)
     st.rotateX(-GlMath.HALF_PI)
     st.scale(pulse, pulse, 1f)
     renderer.drawMesh(assets.sonarRing)
@@ -625,7 +627,13 @@ class MonsterSystem(worldState: StationWorldState) {
     private set
 
   fun initGl(renderer: StationWorldRenderer) {
-    assets = MonsterGpuAssets(renderer.meshes, renderer.textures, renderer.lowMemoryMode)
+    assets = MonsterGpuAssets(
+      meshes = renderer.meshes,
+      textures = renderer.textures,
+      lowMemoryMode = renderer.lowMemoryMode,
+      requestedTexSize = renderer.entityTexSize,
+      renderer = renderer,
+    )
   }
 
   fun findByName(name: String): BaseMonster? =
@@ -668,6 +676,7 @@ class MonsterSystem(worldState: StationWorldState) {
 
   fun collectAuraLights(outLights: MutableList<DynamicPointLight>) {
     for (m in all) {
+      if (m.auraIntensity <= 0.02f) continue
       val c = com.example.gles.core.Color3.fromHex(m.auraColorHex)
       val mx = if (m.grabActive) m.grabX else m.x
       val mz = if (m.grabActive) m.grabZ else m.z
@@ -678,11 +687,29 @@ class MonsterSystem(worldState: StationWorldState) {
 
   fun drawOpaque(renderer: StationWorldRenderer, timeSec: Float) {
     val a = assets ?: return
-    for (m in all) m.drawOpaque(renderer, a, timeSec)
+    for (m in all) {
+      val mx = if (m.grabActive) m.grabX else m.x
+      val mz = if (m.grabActive) m.grabZ else m.z
+      if (!m.grabActive && !renderer.isVisibleNow(mx, mz, maxDistSq = 950f)) continue
+      m.drawOpaque(renderer, a, timeSec)
+    }
   }
 
   fun drawTransparent(renderer: StationWorldRenderer, timeSec: Float) {
     val a = assets ?: return
-    for (m in all) m.drawTransparent(renderer, a, timeSec)
+    for (m in all) {
+      val mx = if (m.grabActive) m.grabX else m.x
+      val mz = if (m.grabActive) m.grabZ else m.z
+      if (!m.grabActive && !renderer.isVisibleNow(mx, mz, maxDistSq = 950f)) continue
+      if (!m.grabActive) {
+        val (sx, sz) = when (m) {
+          is SurungenMonster -> 1.45f to 1.85f
+          is NobetciMonster -> 1.65f to 1.65f
+          else -> 1.25f to 1.25f
+        }
+        renderer.drawContactShadow(mx, mz, sx, sz, 0.64f)
+      }
+      m.drawTransparent(renderer, a, timeSec)
+    }
   }
 }

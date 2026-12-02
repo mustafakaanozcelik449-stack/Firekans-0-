@@ -2,7 +2,12 @@ package com.example.gles.engine
 
 import android.opengl.GLES30
 import com.example.gles.core.CharacterTextures
+import com.example.gles.core.Color3
+import com.example.gles.core.EntityAnimState
 import com.example.gles.core.GlMath
+import com.example.gles.core.GlbAnimator
+import com.example.gles.core.GlbMatOverride
+import com.example.gles.core.GlbModelAsset
 import com.example.gles.core.GpuMesh
 import com.example.gles.core.MaterialTexPair
 import com.example.gles.core.MeshBuilders
@@ -51,18 +56,29 @@ class RemotePlayerGlRenderer {
   private lateinit var suitPair: MaterialTexPair
   private lateinit var armorPair: MaterialTexPair
 
+  private var soldierAsset: GlbModelAsset? = null
+  private var soldierAnimator: GlbAnimator? = null
   private val prevPositions = HashMap<String, Pair<Float, Float>>()
   private val stridePhases = HashMap<String, Float>()
+  private val animStates = HashMap<String, EntityAnimState>()
   private val accentPalette = intArrayOf(0x00e5ff, 0x39ff88, 0xffab00, 0xff5252, 0x448aff, 0xb388ff)
 
   fun initGl(renderer: StationWorldRenderer) {
     val meshes = renderer.meshes
     val textures = renderer.textures
-    val texSize = if (renderer.lowMemoryMode) 128 else 256
-    val aniso = if (renderer.lowMemoryMode) 2 else 4
+    val texSize = renderer.entityTexSize.coerceIn(192, 512)
+    val aniso = if (renderer.lowMemoryMode) 1 else 4
 
-    suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x263844, 0x101820, size = texSize, anisotropy = aniso)
-    armorPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+    soldierAsset = renderer.loadGlbModel("models/npc_soldier_m.glb")
+    soldierAnimator = soldierAsset?.let { GlbAnimator(it) }
+
+    try {
+      suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x22303a, 0x0e141a, size = texSize, anisotropy = aniso)
+      armorPair = CharacterTextures.createRustedArmorPair(textures, size = texSize, anisotropy = aniso)
+    } catch (_: OutOfMemoryError) {
+      suitPair = CharacterTextures.createTacticalSuitPair(textures, 0x22303a, 0x0e141a, size = 192, anisotropy = 1)
+      armorPair = CharacterTextures.createRustedArmorPair(textures, size = 192, anisotropy = 1)
+    }
 
     torsoMesh = meshes.track(SculptedMeshes.createHumanTorso(female = false))
     vestMesh = meshes.track(SculptedMeshes.createTacticalVest(female = false))
@@ -75,11 +91,14 @@ class RemotePlayerGlRenderer {
     coneMesh = meshes.track(MeshBuilders.createCylinder(0.02f, 0.85f, 3.8f, 18, openEnded = true))
   }
 
-  fun drawOpaque(renderer: StationWorldRenderer, remotes: Collection<RemoteAvatarState>) {
+  fun drawOpaque(renderer: StationWorldRenderer, remotes: Collection<RemoteAvatarState>, timeSec: Float = 0f) {
     if (remotes.isEmpty()) return
     val st = renderer.stack
+    val glb = soldierAsset
+    val anim = soldierAnimator
     for (r in remotes) {
       if (!r.alive || r.hiding) continue
+      if (!renderer.isVisibleNow(r.x, r.z, maxDistSq = 950f)) continue
 
       val prev = prevPositions[r.id]
       val moveDist = if (prev != null) hypot(r.x - prev.first, r.z - prev.second) else 0f
@@ -89,9 +108,65 @@ class RemotePlayerGlRenderer {
       stridePhases[r.id] = nextPhase
       val stride = if (moving) sin(nextPhase) * (if (r.sprinting) 0.58f else 0.40f) else 0f
 
-      val scaleY = if (r.crouching) 0.70f else 1.0f
+      val scaleY = if (r.crouching) 0.72f else 1.0f
       val accentHex = accentPalette[abs(r.id.hashCode()) % accentPalette.size]
       val visorHex = if (r.uvMode) 0xa864ff else 0x56e0c8
+
+      if (glb != null && anim != null) {
+        val state = animStates.getOrPut(r.id) { EntityAnimState() }
+        val dt = state.updateSpatial(r.x, r.z, r.yaw, timeSec)
+        val glbMoving = state.smoothedSpeed > 0.18f || moving
+        val clipName = when {
+          glbMoving && r.sprinting -> "Run"
+          glbMoving -> "Walk"
+          else -> "Idle"
+        }
+        val rate = when {
+          glbMoving && r.sprinting -> (state.smoothedSpeed / 4.2f).coerceIn(0.85f, 1.30f)
+          glbMoving -> (state.smoothedSpeed / 2.5f).coerceIn(0.85f, 1.25f)
+          else -> 1.0f
+        }
+        val clip = glb.findClip(clipName, "Idle")
+        val ac = Color3.fromHex(accentHex)
+        val vc = Color3.fromHex(visorHex)
+        st.push()
+        st.translate(r.x, 0f, r.z)
+        st.rotateY(r.yaw + kotlin.math.PI.toFloat())
+        st.scale(0.98f, scaleY, 0.98f)
+        state.stepAndDraw(
+          animator = anim,
+          renderer = renderer,
+          clip = clip,
+          dt = dt,
+          loop = true,
+          rate = rate,
+          transitionSec = 0.18f,
+          matResolver = { mat ->
+            if (mat.name == "Vanguard_VisorMat") {
+              GlbMatOverride(
+                r = vc.r, g = vc.g, b = vc.b,
+                emissiveHex = visorHex, emissiveIntensity = 0.85f,
+                roughness = 0.16f, metallic = 0.60f,
+              )
+            } else {
+              GlbMatOverride(
+                r = 0.58f + ac.r * 0.24f,
+                g = 0.62f + ac.g * 0.24f,
+                b = 0.68f + ac.b * 0.24f,
+                roughness = 0.42f,
+                metallic = 0.48f,
+              )
+            }
+          },
+        )
+        if (r.flashlightOn) {
+          val lCol = if (r.uvMode) 0xb388ff else 0xfff5de
+          renderer.setMaterial(baseColorHex = lCol, emissiveHex = lCol, emissiveIntensity = 2.0f, unlit = true)
+          st.push(); st.translate(0.24f, 1.32f, 0.36f); st.scale(0.036f, 0.036f, 0.022f); renderer.drawMesh(sphereMesh); st.pop()
+        }
+        st.pop()
+        continue
+      }
 
       st.push()
       st.translate(r.x, 0f, r.z)
@@ -136,10 +211,10 @@ class RemotePlayerGlRenderer {
       renderer.setMaterial(diffuse = armorPair.diffuse, normal = armorPair.normal, baseColorHex = 0x2a3945, roughness = 0.44f, metallic = 0.45f)
       st.push(); st.translate(0f, 0.07f, 0.008f); renderer.drawMesh(vestMesh); st.pop()
 
-      // Tactical backpack + per-player beacon stripe
+      // Tactical backpack + subdued per-player beacon stripe
       renderer.setMaterial(baseColorHex = 0x182028, roughness = 0.52f, metallic = 0.28f)
       st.push(); st.translate(0f, 0.06f, -0.19f); st.scale(0.28f, 0.38f, 0.15f); renderer.drawMesh(roundedBox); st.pop()
-      renderer.setMaterial(baseColorHex = accentHex, emissiveHex = accentHex, emissiveIntensity = 1.6f, unlit = true)
+      renderer.setMaterial(baseColorHex = accentHex, emissiveHex = accentHex, emissiveIntensity = 0.65f, roughness = 0.30f)
       st.push(); st.translate(0f, 0.18f, -0.268f); st.scale(0.16f, 0.032f, 0.02f); renderer.drawMesh(roundedBox); st.pop()
 
       // Shoulder accent stripes
@@ -151,7 +226,7 @@ class RemotePlayerGlRenderer {
       renderer.setMaterial(baseColorHex = 0x101418, roughness = 0.38f, metallic = 0.30f)
       st.push(); st.translate(0f, -0.255f, 0f); st.scale(0.42f, 0.068f, 0.28f); renderer.drawMesh(roundedBox); st.pop()
 
-      // Neck & Tactical Helmet + Curved Glowing Visor
+      // Neck & Tactical Helmet + Curved Tactical Visor
       renderer.setMaterial(baseColorHex = 0x182026, roughness = 0.58f)
       st.push(); st.translate(0f, 0.40f, 0f); st.scale(0.062f, 0.14f, 0.062f); renderer.drawMesh(limbMesh); st.pop()
 
@@ -162,7 +237,7 @@ class RemotePlayerGlRenderer {
       st.push(); st.translate(0f, 0.052f, -0.008f); st.scale(0.152f, 0.125f, 0.158f); renderer.drawMesh(sphereMesh); st.pop()
       st.push(); st.translate(0f, 0.015f, -0.01f); st.rotateX(GlMath.HALF_PI); st.scale(0.135f, 0.142f, 0.08f); renderer.drawMesh(torusMesh); st.pop()
       // Curved dual-plane visor + cheek respirator
-      renderer.setMaterial(baseColorHex = visorHex, emissiveHex = visorHex, emissiveIntensity = 1.9f, unlit = true)
+      renderer.setMaterial(baseColorHex = visorHex, emissiveHex = visorHex, emissiveIntensity = 0.85f, roughness = 0.18f, metallic = 0.40f)
       st.push(); st.translate(0f, 0.032f, 0.122f); st.scale(0.20f, 0.066f, 0.075f); renderer.drawMesh(roundedBox); st.pop()
       renderer.setMaterial(baseColorHex = 0x10151a, metallic = 0.6f, roughness = 0.35f)
       st.push(); st.translate(0f, -0.065f, 0.115f); st.scale(0.095f, 0.075f, 0.075f); renderer.drawMesh(roundedBox); st.pop()
@@ -213,9 +288,15 @@ class RemotePlayerGlRenderer {
     camZ: Float = 0f,
   ) {
     if (remotes.isEmpty()) return
+    for (r in remotes) {
+      if (!r.alive || r.hiding) continue
+      if (!renderer.isVisibleNow(r.x, r.z, maxDistSq = 950f)) continue
+      renderer.drawContactShadow(r.x, r.z, 0.92f, 0.92f, 0.50f)
+    }
+
     val visibleCones = remotes
       .asSequence()
-      .filter { it.alive && !it.hiding && it.flashlightOn }
+      .filter { it.alive && !it.hiding && it.flashlightOn && renderer.isVisibleNow(it.x, it.z, maxDistSq = 950f) }
       .sortedBy { r ->
         val dx = r.x - camX
         val dz = r.z - camZ

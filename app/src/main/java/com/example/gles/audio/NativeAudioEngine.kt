@@ -106,6 +106,12 @@ class NativeAudioEngine {
     JUMPSCARE,
     MUSIC_KICK,
     MUSIC_ARP,
+    HORROR_DRONE_LOW,
+    HORROR_BOW_DREAD,
+    HORROR_CHIME_EERIE,
+    HORROR_TENSION_HIT,
+    HORROR_CHASE_THUMP,
+    HORROR_SCREECH,
     NPC_SQUELCH,
     NPC_VOICE_FEMALE,
     NPC_VOICE_INJURED,
@@ -189,6 +195,9 @@ class NativeAudioEngine {
   private var lastHeartbeatAt = 0L
   private var lastBreathAt = 0L
   private var lastMusicBeatAt = 0L
+  private var lastHorrorDroneAt = 0L
+  private var lastHorrorChimeAt = 0L
+  private var wasChaseMusic = false
   private var lastCreakAt = 0L
   private var lastDripAt = 0L
   private var lastBuzzAt = 0L
@@ -359,35 +368,69 @@ class NativeAudioEngine {
 
   fun updateAdaptiveMusic(nowMs: Long, closestThreatDist: Float, isChase: Boolean, alarmActive: Boolean) {
     alarmActiveState = alarmActive
-    if (!canPlayDetail()) {
+    if (!canPlayAudio()) {
       targetMusicIntensity = 0f
+      wasChaseMusic = false
       return
     }
+    val detail = canPlayDetail()
     targetMusicIntensity = when {
       isChase || alarmActive -> 1.0f
-      closestThreatDist < 15f -> max(0.28f, 1.0f - (closestThreatDist - 4f) / 14f)
-      else -> 0.1f
+      closestThreatDist < 16f -> max(0.32f, 1.0f - (closestThreatDist - 3.5f) / 14f)
+      else -> 0.14f
+    }
+
+    val chasingNow = isChase || alarmActive
+    if (chasingNow && !wasChaseMusic) {
+      enqueue(ClipId.HORROR_TENSION_HIT, gain = 0.56f, pitch = 0.96f + Random.nextFloat() * 0.08f, reverbSend = 0.45f)
+    }
+    wasChaseMusic = chasingNow
+
+    // Oppressive dark exploration drone bed (plays even during calm exploration)
+    val droneIntervalMs = if (chasingNow) 1700L else 2300L
+    if (nowMs - lastHorrorDroneAt >= droneIntervalMs) {
+      lastHorrorDroneAt = nowMs
+      val droneGain = if (chasingNow) 0.24f else if (closestThreatDist < 16f) 0.30f else 0.22f
+      val dronePitch = if (musicBeatIndex % 2 == 0) 1.0f else 0.944f
+      enqueue(ClipId.HORROR_DRONE_LOW, gain = droneGain, pitch = dronePitch, reverbSend = 0.42f)
+    }
+
+    // Distant haunted industrial chime during eerie quiet exploration
+    if (!chasingNow && detail && nowMs - lastHorrorChimeAt >= 5800L) {
+      lastHorrorChimeAt = nowMs
+      if (Random.nextFloat() < 0.72f) {
+        enqueue(ClipId.HORROR_CHIME_EERIE, gain = 0.18f, pitch = 0.88f + Random.nextFloat() * 0.24f, reverbSend = 0.65f)
+      }
     }
 
     val beatMs = when {
-      isChase || alarmActive -> 235L
-      closestThreatDist < 13f -> 450L
-      else -> 950L
+      chasingNow -> 255L
+      closestThreatDist < 16f -> 490L
+      else -> 1100L
     }
-    if (nowMs - lastMusicBeatAt >= beatMs && musicIntensity > 0.16f) {
+    if (nowMs - lastMusicBeatAt >= beatMs) {
       lastMusicBeatAt = nowMs
       musicBeatIndex = (musicBeatIndex + 1) % 8
-      if (musicBeatIndex % 2 == 0 || isChase || alarmActive) {
-        val kickVol = 0.20f + musicIntensity * 0.28f
-        enqueue(ClipId.MUSIC_KICK, gain = kickVol, pitch = if (isChase || alarmActive) 1.15f else 0.92f, reverbSend = 0.12f)
-      }
-      if (isChase || alarmActive) {
-        val arpRates = floatArrayOf(1.0f, 1.06f, 1.335f, 1.26f, 1.0f, 1.498f, 1.414f, 1.06f)
-        enqueue(ClipId.MUSIC_ARP, gain = 0.18f, pitch = arpRates[musicBeatIndex], reverbSend = 0.22f)
+      if (chasingNow) {
+        val thumpVol = 0.38f + musicIntensity * 0.24f
+        val thumpPitch = if (musicBeatIndex % 4 == 0) 0.92f else 1.08f
+        enqueue(ClipId.HORROR_CHASE_THUMP, gain = thumpVol, pitch = thumpPitch, reverbSend = 0.22f)
+        if (musicBeatIndex == 0 || musicBeatIndex == 4) {
+          enqueue(ClipId.HORROR_BOW_DREAD, gain = 0.28f, pitch = if (musicBeatIndex == 0) 1.0f else 1.059f, reverbSend = 0.42f)
+        } else if (musicBeatIndex == 3 || musicBeatIndex == 7) {
+          enqueue(ClipId.HORROR_SCREECH, gain = 0.20f, pitch = 0.95f + Random.nextFloat() * 0.14f, reverbSend = 0.48f)
+        }
+      } else if (closestThreatDist < 16f) {
+        if (musicBeatIndex % 2 == 0) {
+          enqueue(ClipId.HORROR_CHASE_THUMP, gain = 0.20f + musicIntensity * 0.24f, pitch = 0.78f, reverbSend = 0.25f)
+        }
+        if (musicBeatIndex == 0 || (closestThreatDist < 10f && musicBeatIndex == 4)) {
+          enqueue(ClipId.HORROR_BOW_DREAD, gain = 0.18f + musicIntensity * 0.16f, pitch = 0.94f, reverbSend = 0.48f)
+        }
       }
     }
 
-    if (nowMs - lastCreakAt > 11_500L && Random.nextFloat() < 0.03f) {
+    if (nowMs - lastCreakAt > 10_500L && Random.nextFloat() < 0.04f) {
       lastCreakAt = nowMs
       playAmbientCreak()
     }
@@ -789,6 +832,7 @@ class NativeAudioEngine {
     runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
     runCatching { clips.size }
 
+    var consecutiveWriteErrors = 0
     val voices = Array(MAX_VOICES) { ActiveVoice() }
     val mixL = FloatArray(CHUNK_FRAMES)
     val mixR = FloatArray(CHUNK_FRAMES)
@@ -854,8 +898,8 @@ class NativeAudioEngine {
       val effectiveMaster = if (muted) 0f else masterVolume * (if (performanceMode) 1.05f else 1.45f)
 
       musicIntensity += (targetMusicIntensity - musicIntensity) * 0.04f
-      val targetAmb = if (detail) 1f else 0f
-      val targetPad = if (detail) musicIntensity else 0f
+      val targetAmb = if (muted) 0f else if (detail) 1f else 0.55f
+      val targetPad = if (muted) 0f else if (detail) musicIntensity else musicIntensity * 0.65f
       smoothedAmbGain += (targetAmb - smoothedAmbGain) * 0.05f
       smoothedPadGain += (targetPad - smoothedPadGain) * 0.05f
 
@@ -979,7 +1023,14 @@ class NativeAudioEngine {
       }
 
       val written = runCatching { track.write(outPcm, 0, outPcm.size) }.getOrDefault(-1)
-      if (written < 0) break
+      if (written < 0) {
+        consecutiveWriteErrors++
+        if (consecutiveWriteErrors > 12) break
+        runCatching { track.play() }
+        try { Thread.sleep(10L) } catch (_: InterruptedException) {}
+      } else {
+        consecutiveWriteErrors = 0
+      }
     }
   }
 
@@ -1462,12 +1513,43 @@ class NativeAudioEngine {
         }
       }.buf
 
-      // Adaptive Music Shots
-      map[ClipId.MUSIC_KICK] = SynthCanvas(sr, 0.20f).apply {
-        addTone(0f, 0.17f, OscType.SINE, 110f, 28f, 0.64f, 0.002f, 0.005f)
+      // Adaptive Horror Music & Drones
+      map[ClipId.MUSIC_KICK] = SynthCanvas(sr, 0.22f).apply {
+        addTone(0f, 0.19f, OscType.SINE, 96f, 24f, 0.70f, 0.002f, 0.005f)
       }.buf
-      map[ClipId.MUSIC_ARP] = SynthCanvas(sr, 0.21f).apply {
-        addTone(0f, 0.18f, OscType.SAWTOOTH, 110f, 108f, 0.34f, 0.002f, 0.01f, bandpassFreq = 540f, bandpassQ = 1.2f)
+      map[ClipId.MUSIC_ARP] = SynthCanvas(sr, 0.24f).apply {
+        addTone(0f, 0.20f, OscType.SAWTOOTH, 146.83f, 138.59f, 0.28f, 0.002f, 0.015f, bandpassFreq = 360f, bandpassQ = 2.0f)
+      }.buf
+      map[ClipId.HORROR_DRONE_LOW] = SynthCanvas(sr, 2.40f).apply {
+        addTone(0f, 2.35f, OscType.SAWTOOTH, 36.71f, 35.8f, 0.34f, 0.004f, 0.65f, expFreq = false, bandpassFreq = 105f, bandpassQ = 0.9f)
+        addTone(0f, 2.35f, OscType.SAWTOOTH, 38.89f, 38.1f, 0.32f, 0.004f, 0.70f, expFreq = false, bandpassFreq = 115f, bandpassQ = 0.9f)
+        addTone(0f, 2.35f, OscType.TRIANGLE, 55.0f, 54.4f, 0.26f, 0.004f, 0.55f, expFreq = false, bandpassFreq = 140f, bandpassQ = 1.0f)
+      }.buf
+      map[ClipId.HORROR_BOW_DREAD] = SynthCanvas(sr, 1.90f).apply {
+        addTone(0f, 1.85f, OscType.SAWTOOTH, 146.83f, 144.2f, 0.26f, 0.003f, 0.45f, expFreq = false, bandpassFreq = 460f, bandpassQ = 2.2f)
+        addTone(0f, 1.85f, OscType.SAWTOOTH, 155.56f, 158.1f, 0.24f, 0.003f, 0.48f, expFreq = false, bandpassFreq = 510f, bandpassQ = 2.2f)
+        addTone(0.08f, 1.75f, OscType.SAWTOOTH, 207.65f, 204.0f, 0.18f, 0.003f, 0.50f, expFreq = false, bandpassFreq = 620f, bandpassQ = 2.4f)
+      }.buf
+      map[ClipId.HORROR_CHIME_EERIE] = SynthCanvas(sr, 1.60f).apply {
+        addTone(0f, 1.50f, OscType.SINE, 622.25f, 616f, 0.26f, 0.002f, 0.008f, expFreq = false)
+        addTone(0f, 1.35f, OscType.TRIANGLE, 880.0f, 872f, 0.14f, 0.002f, 0.008f, expFreq = false)
+        addTone(0.02f, 1.10f, OscType.SINE, 1193.0f, 1182f, 0.11f, 0.002f, 0.012f, expFreq = false)
+      }.buf
+      map[ClipId.HORROR_TENSION_HIT] = SynthCanvas(sr, 0.85f).apply {
+        addTone(0f, 0.72f, OscType.SINE, 74f, 22f, 0.82f, 0.002f, 0.008f)
+        addTone(0f, 0.75f, OscType.SAWTOOTH, 392f, 415f, 0.24f, 0.002f, 0.012f, expFreq = false, bandpassFreq = 920f, bandpassQ = 2.6f)
+        addTone(0f, 0.75f, OscType.SAWTOOTH, 415f, 386f, 0.22f, 0.002f, 0.012f, expFreq = false, bandpassFreq = 980f, bandpassQ = 2.6f)
+        addNoise(0f, 0.42f, 0.06f, 0.42f, 0.002f, 0.01f, 2100f, 780f, 1.5f)
+      }.buf
+      map[ClipId.HORROR_CHASE_THUMP] = SynthCanvas(sr, 0.26f).apply {
+        addTone(0f, 0.24f, OscType.SINE, 96f, 23f, 0.84f, 0.002f, 0.004f)
+        addTone(0f, 0.14f, OscType.SAWTOOTH, 175f, 52f, 0.34f, 0.002f, 0.004f, bandpassFreq = 260f, bandpassQ = 1.4f)
+        addNoise(0f, 0.07f, 0.06f, 0.34f, 0.002f, 0.003f, 1650f, 900f, 1.6f)
+      }.buf
+      map[ClipId.HORROR_SCREECH] = SynthCanvas(sr, 0.55f).apply {
+        addTone(0f, 0.52f, OscType.SAWTOOTH, 698f, 932f, 0.24f, 0.002f, 0.03f, bandpassFreq = 1350f, bandpassQ = 2.5f)
+        addTone(0f, 0.52f, OscType.SAWTOOTH, 740f, 1012f, 0.22f, 0.002f, 0.03f, bandpassFreq = 1480f, bandpassQ = 2.5f)
+        addNoise(0f, 0.40f, 0.04f, 0.22f, 0.002f, 0.02f, 2400f, 1800f, 2.0f)
       }.buf
 
       // NPC Voice / Squelch / Dialogue Tick

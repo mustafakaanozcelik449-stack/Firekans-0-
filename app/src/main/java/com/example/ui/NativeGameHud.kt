@@ -176,6 +176,23 @@ private class ResilientEglConfigChooser : GLSurfaceView.EGLConfigChooser {
         EGL10.EGL_BLUE_SIZE, 8,
         EGL10.EGL_ALPHA_SIZE, 8,
         EGL10.EGL_DEPTH_SIZE, 16,
+        EGL10.EGL_RENDERABLE_TYPE, 0x0040, // EGL_OPENGL_ES3_BIT_KHR (16-bit depth for budget GPUs)
+        EGL10.EGL_NONE,
+      ),
+      intArrayOf(
+        EGL10.EGL_RED_SIZE, 5,
+        EGL10.EGL_GREEN_SIZE, 6,
+        EGL10.EGL_BLUE_SIZE, 5,
+        EGL10.EGL_DEPTH_SIZE, 16,
+        EGL10.EGL_RENDERABLE_TYPE, 0x0040,
+        EGL10.EGL_NONE,
+      ),
+      intArrayOf(
+        EGL10.EGL_RED_SIZE, 8,
+        EGL10.EGL_GREEN_SIZE, 8,
+        EGL10.EGL_BLUE_SIZE, 8,
+        EGL10.EGL_ALPHA_SIZE, 8,
+        EGL10.EGL_DEPTH_SIZE, 16,
         EGL10.EGL_RENDERABLE_TYPE, 4, // EGL_OPENGL_ES2_BIT
         EGL10.EGL_NONE,
       ),
