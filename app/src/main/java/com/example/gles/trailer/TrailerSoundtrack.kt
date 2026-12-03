@@ -143,14 +143,14 @@ object TrailerSoundtrack {
       pulseT += 0.44f // ~136 BPM
       idx++
     }
-    // Crawler hiss/screech (33.4s) + TAVAN-11 ceiling vent rattle, dive screech (34.45s) & drop slam (35.02s) + Act 5 riser
-    canvas.addWhoosh(33.32f, 0.28f, startHz = 520f, endHz = 2800f, gain = 0.34f, pan = 0.25f)
-    canvas.addBandNoise(33.38f, 0.55f, 2400f, 3.2f, 0.30f, pan = -0.15f, attack = 0.01f, release = 0.42f)
-    canvas.addBandNoise(33.4f, 1.1f, 3800f, 3.0f, 0.32f, pan = 0.1f, attack = 0.05f, release = 0.8f)
-    canvas.addRoar(34.45f, 0.72f, baseFreq = 540f, endFreq = 210f, modHz = 56f, gain = 0.40f, pan = 0f)
-    canvas.addOsc(35.02f, 0.52f, 118f, 28f, Wave.SINE, 0.64f, pan = 0f, attack = 0.004f, release = 0.42f)
-    canvas.addBandNoise(35.02f, 0.34f, 680f, 1.3f, 0.40f, pan = 0f, attack = 0.004f, release = 0.28f)
-    canvas.addWhoosh(35.50f, 0.52f, startHz = 260f, endHz = 3600f, gain = 0.46f, pan = 0f)
+    // Crawler hiss/screech + TAVAN-11 ceiling vent rattle (32.55s), dive screech (34.75s) & drop slam (35.22s) + Act 5 riser
+    canvas.addWhoosh(32.52f, 0.28f, startHz = 520f, endHz = 2800f, gain = 0.34f, pan = 0.25f)
+    canvas.addBandNoise(32.58f, 0.65f, 2400f, 3.2f, 0.30f, pan = -0.15f, attack = 0.01f, release = 0.48f)
+    canvas.addBandNoise(33.10f, 1.0f, 3600f, 3.0f, 0.28f, pan = 0.1f, attack = 0.05f, release = 0.75f)
+    canvas.addRoar(34.75f, 0.68f, baseFreq = 540f, endFreq = 210f, modHz = 56f, gain = 0.42f, pan = 0f)
+    canvas.addOsc(35.22f, 0.52f, 118f, 28f, Wave.SINE, 0.64f, pan = 0f, attack = 0.004f, release = 0.42f)
+    canvas.addBandNoise(35.22f, 0.34f, 680f, 1.3f, 0.40f, pan = 0f, attack = 0.004f, release = 0.28f)
+    canvas.addWhoosh(35.56f, 0.46f, startHz = 260f, endHz = 3600f, gain = 0.46f, pan = 0f)
 
     onProgress?.invoke(0.58f)
 

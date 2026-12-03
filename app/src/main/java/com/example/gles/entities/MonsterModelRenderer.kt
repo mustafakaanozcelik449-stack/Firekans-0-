@@ -585,13 +585,13 @@ object MonsterModelRenderer {
       else -> 0x8f1d0e
     }
     m.auraIntensity = when {
-      shocked -> 2.15f
-      m.state == "CEILING_DROP" -> 1.15f
-      chasing -> 0.58f
-      else -> 0.14f
+      shocked -> 2.25f
+      m.state == "CEILING_DROP" -> 1.55f
+      chasing -> 1.25f
+      else -> 0.45f
     }
-    m.auraHeight = if (heightFrac > 0.5f) -0.45f else 0.82f
-    m.auraRange = if (shocked) 4.6f else if (chasing) 3.8f else 2.8f
+    m.auraHeight = if (heightFrac > 0.5f) -0.58f else 0.85f
+    m.auraRange = if (shocked) 5.0f else if (chasing) 5.4f else 3.4f
 
     val model = assets.surungenModel
     val anim = assets.surungenAnim
@@ -620,7 +620,7 @@ object MonsterModelRenderer {
       st.translate(px, py, pz)
       st.rotateY(pYaw)
       st.rotateZ(flipRoll)
-      st.scale(0.86f, 0.80f, 0.86f)
+      st.scale(0.98f, 0.92f, 0.98f)
       m.animState.stepAndDraw(
         animator = anim,
         renderer = renderer,
@@ -656,11 +656,11 @@ object MonsterModelRenderer {
             )
           } else {
             GlbMatOverride(
-              r = 0.72f, g = 0.24f, b = 0.20f,
-              roughness = 0.20f, metallic = 0.52f,
-              emissiveHex = if (chasing) 0x5c0a04 else 0x220402,
-              emissiveIntensity = if (chasing) 0.55f else 0.20f,
-              horrorSkin = 1.95f,
+              r = 0.84f, g = 0.28f, b = 0.22f,
+              roughness = 0.18f, metallic = 0.48f,
+              emissiveHex = if (chasing) 0xd52b1e else 0x70120b,
+              emissiveIntensity = if (chasing) 1.05f else 0.48f,
+              horrorSkin = 2.0f,
               normalOverride = assets.redSinew.normal,
             )
           }

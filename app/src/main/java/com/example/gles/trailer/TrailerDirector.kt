@@ -280,7 +280,7 @@ class TrailerSceneEngine(
 
     if (t < 3.5f) lastCrashSparks = false
     if (t < 26.0f) lastSonarTrigger = -1
-    if (t < 33.0f) {
+    if (t < 32.4f) {
       lastTavanSparks = false
       lastTavanDropBoom = false
     }
@@ -440,55 +440,61 @@ class TrailerSceneEngine(
       }
 
       // =========================================================================
-      // ACT 2b (12.5..17.0s): UV Discovery & Ceiling Vent Shadow Tease
+      // ACT 2b (12.5..17.0s): UV Discovery -> Bright Beam Overhead Ceiling Monster!
       // =========================================================================
       t < 17.0f -> {
         parkUnused("TAVAN")
         val u = ((t - 12.5f) / 4.5f).coerceIn(0f, 1f)
         val tank = worldState.bioTankPos
-        val arc = GlMath.lerp(0.65f, -0.45f, smooth(u))
-        val dist = GlMath.lerp(4.6f, 2.35f, smooth(u))
-        val cx = tank.x + cos(arc) * dist
-        val cz = tank.z + sin(arc) * dist
+        val cStart = StationMap.gridToWorld(3.3f, 14.2f)
+        val cEnd = StationMap.gridToWorld(3.3f, 13.5f)
+        val cx = GlMath.lerp(cStart.x, cEnd.x, smooth(u))
+        val cz = GlMath.lerp(cStart.z, cEnd.z, smooth(u))
 
-        val ceilU = ((t - 14.4f) / 2.6f).coerceIn(0f, 1f)
-        tavan.x = tank.x + GlMath.lerp(-1.4f, 1.8f, ceilU)
+        val ventCenter = StationMap.gridToWorld(4.0f, 13.0f)
+        val ceilU = ((t - 14.3f) / 2.7f).coerceIn(0f, 1f)
+        tavan.x = ventCenter.x + GlMath.lerp(1.9f, -0.3f, ceilU)
         tavan.y = TavanAvcisiMonster.CEILING_Y
-        tavan.z = tank.z - 0.55f
-        tavan.yaw = GlMath.HALF_PI
+        tavan.z = ventCenter.z
+        tavan.yaw = -GlMath.HALF_PI
         tavan.state = "CEILING_STALK"
 
         val whipIn = whipCurve(t, 12.5f, 0.28f, fromStart = true)
         val uvFlash = pulseDecay(t, 13.48f, 7.0f)
-        val preCutShutter = ((t - 16.70f) / 0.30f).coerceIn(0f, 1f)
-        val lookUpFrac = smooth(((t - 15.1f) / 1.5f).coerceIn(0f, 1f))
+        val whiteSnap = pulseDecay(t, 14.85f, 6.5f)
+        val preCutShutter = ((t - 16.74f) / 0.26f).coerceIn(0f, 1f)
+        val lookUpFrac = smooth(((t - 14.35f) / 0.85f).coerceIn(0f, 1f))
         val lookTargetX = GlMath.lerp(tank.x, tavan.x, lookUpFrac)
-        val lookTargetY = GlMath.lerp(1.52f, TavanAvcisiMonster.CEILING_Y - 0.35f, lookUpFrac)
-        val lookTargetZ = GlMath.lerp(tank.z + sin(u * PI.toFloat()) * 0.25f, tavan.z, lookUpFrac)
+        val lookTargetY = GlMath.lerp(1.52f, TavanAvcisiMonster.CEILING_Y - 0.25f, lookUpFrac)
+        val lookTargetZ = GlMath.lerp(tank.z, tavan.z, lookUpFrac)
 
         setLookCamera(
-          cx, GlMath.lerp(1.38f, 1.66f, u), cz,
+          cx, GlMath.lerp(1.42f, 1.56f, u), cz,
           lookTargetX, lookTargetY, lookTargetZ,
-          fov = GlMath.lerp(72f, 54f, easeOutCubic(u)) - uvFlash * 7f,
-          rollDeg = GlMath.lerp(-4.5f, 5.2f, u) - whipIn * 14f + sin(t * 28f) * preCutShutter * 3f,
+          fov = GlMath.lerp(72f, 78f, lookUpFrac) - uvFlash * 5f,
+          rollDeg = GlMath.lerp(-4.0f, 4.5f, u) - whipIn * 14f + sin(t * 28f) * preCutShutter * 2.5f,
           whipYawDeg = -whipIn * 36f,
         )
         camera.flashlightOn = true
-        camera.uvMode = t >= 13.48f
-        camera.flashlightIntensity = if (camera.uvMode) 6.6f + uvFlash * 2f else 5.2f
+        camera.uvMode = t in 13.48f..14.85f
+        camera.flashlightIntensity = when {
+          t >= 14.85f -> 8.2f
+          camera.uvMode -> 6.8f + uvFlash * 1.8f
+          else -> 5.4f
+        }
 
         TrailerCaption(
-          title = "UV IŞIĞI GERÇEĞİ GÖSTERİR",
-          subtitle = "DUVARLARDAKİ GİZLİ İPUÇLARINI OKU",
-          accentColor = Color.rgb(179, 136, 255),
+          title = if (t >= 14.85f) "TAVANLARDA AVLANIR" else "UV IŞIĞI GERÇEĞİ GÖSTERİR",
+          subtitle = if (t >= 14.85f) "ÜSTÜNDEKİ HAVALANDIRMAYI KONTROL ET" else "DUVARLARDAKİ GİZLİ İPUÇLARINI OKU",
+          accentColor = if (t >= 14.85f) Color.rgb(255, 112, 67) else Color.rgb(179, 136, 255),
           alpha = windowFade(t, 12.85f, 16.72f, 0.20f),
           blackFade = 0f,
           actLabel = "TIBBİ LABORATUVAR",
           titleProgress = ((t - 12.85f) / 0.34f).coerceIn(0f, 1f),
           exitProgress = ((t - 16.45f) / 0.28f).coerceIn(0f, 1f),
-          glitchBurst = max(uvFlash * 0.7f, preCutShutter * 0.9f),
-          flashAmount = uvFlash * 0.68f,
-          flashColor = Color3(0.72f, 0.45f, 1f),
+          glitchBurst = max(uvFlash * 0.55f, preCutShutter * 0.85f),
+          flashAmount = max(uvFlash * 0.55f, whiteSnap * 0.45f),
+          flashColor = if (t >= 14.85f) Color3(1f, 0.52f, 0.28f) else Color3(0.72f, 0.45f, 1f),
           whipStreak = -whipIn,
           shutterWipe = preCutShutter,
           shutterStyle = if (preCutShutter > 0f) 1 else 0,
@@ -645,113 +651,115 @@ class TrailerSceneEngine(
       }
 
       // =========================================================================
-      // ACT 4b (31.0..36.0s): SURUNGEN-07 Low Chase -> TAVAN-11 Ceiling Ambush Drop!
+      // ACT 4b (31.0..36.0s): SURUNGEN-07 Low Chase -> TAVAN-11 Ceiling Crawl & Drop!
       // =========================================================================
       t < 36.0f -> {
-        val inCeilingCut = t >= 33.35f
-        val whipIn = whipCurve(t, 31.0f, 0.26f, fromStart = true)
-        val screech = pulseDecay(t, 33.4f, 3.8f)
-        val dropBoom = pulseDecay(t, 35.02f, 4.2f)
-        val preBreachClose = ((t - 35.68f) / 0.32f).coerceIn(0f, 1f)
+        val inCeilingCut = t >= 32.55f
+        val whipIn = whipCurve(t, 31.0f, 0.24f, fromStart = true)
+        val screech = pulseDecay(t, 32.58f, 5.2f)
+        val dropBoom = pulseDecay(t, 35.22f, 4.2f)
+        val preBreachClose = ((t - 35.72f) / 0.28f).coerceIn(0f, 1f)
 
         if (!inCeilingCut) {
           parkUnused("SURUNGEN")
-          val u = ((t - 31.0f) / 2.35f).coerceIn(0f, 1f)
-          val sStart = StationMap.gridToWorld(14.5f, 17.0f)
-          val sEnd = StationMap.gridToWorld(9.2f, 17.0f)
+          val u = ((t - 31.0f) / 1.55f).coerceIn(0f, 1f)
+          val sStart = StationMap.gridToWorld(13.8f, 17.0f)
+          val sEnd = StationMap.gridToWorld(9.5f, 17.0f)
           surungen.x = GlMath.lerp(sStart.x, sEnd.x, u)
           surungen.y = 0f
-          surungen.z = sStart.z + sin(u * 12f) * 0.24f
+          surungen.z = sStart.z + sin(u * 10f) * 0.22f
           surungen.yaw = -GlMath.HALF_PI
           surungen.state = "CHASE"
 
           val c0 = StationMap.gridToWorld(7.8f, 17.0f)
-          val c1 = StationMap.gridToWorld(6.4f, 17.0f)
+          val c1 = StationMap.gridToWorld(6.6f, 17.0f)
           val cx = GlMath.lerp(c0.x, c1.x, u)
-          val cz = c0.z + sin(u * 7f) * 0.35f
-          val cy = 0.68f + abs(sin(t * 14.3f)) * 0.08f
-          val tiltUp = whipCurve(t, 33.10f, 0.25f, fromStart = false)
+          val cz = c0.z + sin(u * 6f) * 0.28f
+          val cy = 0.72f + abs(sin(t * 14.3f)) * 0.08f
+          val tiltUp = whipCurve(t, 32.35f, 0.20f, fromStart = false)
 
           setLookCamera(
             cx, cy, cz,
-            surungen.x, 0.58f + tiltUp * 3.4f, surungen.z,
-            fov = GlMath.lerp(74f, 82f, u) + tiltUp * 12f,
-            rollDeg = sin(u * 8f) * 7.5f + whipIn * 15f - tiltUp * 12f,
-            whipYawDeg = whipIn * 36f,
+            surungen.x, 0.58f + tiltUp * 3.5f, surungen.z,
+            fov = GlMath.lerp(74f, 80f, u) + tiltUp * 10f,
+            rollDeg = sin(u * 7f) * 6.5f + whipIn * 14f - tiltUp * 10f,
+            whipYawDeg = whipIn * 32f,
           )
         } else {
           parkUnused("TAVAN")
-          val cu = ((t - 33.35f) / 2.65f).coerceIn(0f, 1f)
+          val cu = ((t - 32.55f) / 3.45f).coerceIn(0f, 1f)
           val ventP = StationMap.gridToWorld(7.5f, 17.0f)
-          tavan.x = ventP.x - GlMath.lerp(0.55f, 0.0f, smooth((cu * 1.4f).coerceIn(0f, 1f)))
           tavan.z = ventP.z
           tavan.yaw = -GlMath.HALF_PI
 
-          // 33.35..34.45: inverted ceiling stalk; 34.45..35.02: vertical drop; 35.02..36.0: lunge chase
+          // 32.55..34.75 (2.20s): prominent inverted crawl on ceiling; 34.75..35.22: drop; 35.22..36.0: lunge
           when {
-            t < 34.45f -> {
+            t < 34.75f -> {
+              val stalkU = ((t - 32.55f) / 2.20f).coerceIn(0f, 1f)
+              tavan.x = ventP.x + GlMath.lerp(1.45f, -1.25f, smooth(stalkU))
               tavan.y = TavanAvcisiMonster.CEILING_Y
               tavan.state = "CEILING_STALK"
             }
-            t < 35.02f -> {
-              val du = ((t - 34.45f) / 0.57f).coerceIn(0f, 1f)
+            t < 35.22f -> {
+              val du = ((t - 34.75f) / 0.47f).coerceIn(0f, 1f)
+              tavan.x = ventP.x - 1.25f - du * 0.35f
               tavan.y = GlMath.lerp(TavanAvcisiMonster.CEILING_Y, 0f, du * du)
               tavan.state = "CEILING_DROP"
             }
             else -> {
-              val lu = ((t - 35.02f) / 0.98f).coerceIn(0f, 1f)
+              val lu = ((t - 35.22f) / 0.78f).coerceIn(0f, 1f)
               tavan.y = 0f
-              tavan.x = ventP.x - lu * 2.15f
+              tavan.x = ventP.x - 1.60f - lu * 1.95f
               tavan.state = "CHASE"
             }
           }
 
           if (!lastTavanSparks && dt > 0f) {
             lastTavanSparks = true
-            particles.emitSparks(ventP.x, TavanAvcisiMonster.CEILING_Y - 0.1f, ventP.z, 0xff7043, 18, 1.3f)
+            particles.emitSparks(ventP.x + 0.6f, TavanAvcisiMonster.CEILING_Y, ventP.z, 0xff7043, 22, 1.35f)
           }
-          if (t >= 35.02f && !lastTavanDropBoom && dt > 0f) {
+          if (t >= 35.22f && !lastTavanDropBoom && dt > 0f) {
             lastTavanDropBoom = true
-            particles.emitShockwaveRing(tavan.x, 0.25f, tavan.z, 0xff3d00, 11.5f)
-            particles.emitSparks(tavan.x, 0.45f, tavan.z, 0xff7043, 24, 1.5f)
+            particles.emitShockwaveRing(tavan.x, 0.25f, tavan.z, 0xff3d00, 12.0f)
+            particles.emitSparks(tavan.x, 0.45f, tavan.z, 0xff7043, 26, 1.5f)
           }
 
-          val camBase = StationMap.gridToWorld(4.8f, 17.0f)
+          val camBase = StationMap.gridToWorld(5.6f, 17.0f)
           val cx = camBase.x + sin(t * 28f) * dropBoom * 0.06f
-          val cy = GlMath.lerp(1.38f, 1.24f, cu) + cos(t * 24f) * dropBoom * 0.05f
-          val cz = camBase.z + sin(cu * 4f) * 0.25f
-          val aimY = if (tavan.y > 1.5f) tavan.y - 0.35f else 0.72f
+          val cy = GlMath.lerp(1.36f, 1.22f, cu) + cos(t * 24f) * dropBoom * 0.05f
+          val cz = camBase.z + sin(cu * 3.5f) * 0.18f
+          val aimY = if (tavan.y > 1.5f) tavan.y - 0.22f else 0.78f
           setLookCamera(
             cx, cy, cz,
             tavan.x, aimY, tavan.z,
-            fov = GlMath.lerp(66f, 84f, cu) - dropBoom * 8f,
-            rollDeg = -5.5f + cu * 11f + sin(t * 32f) * max(screech, dropBoom) * 4.5f,
+            fov = GlMath.lerp(78f, 84f, cu) - dropBoom * 6f,
+            rollDeg = -4.5f + cu * 9f + sin(t * 30f) * dropBoom * 4.5f,
           )
         }
 
         camera.flashlightOn = true
-        camera.flashlightIntensity = if (inCeilingCut) 6.6f else 5.6f
+        camera.flashlightIntensity = if (inCeilingCut) 8.4f else 5.8f
         camera.sanityRatio = 0.50f
         camera.damageFlash = (dropBoom * 0.45f).coerceIn(0f, 0.75f)
 
-        val cutTilt = whipCurve(t, 33.35f, 0.24f, fromStart = true)
+        val cutTilt = whipCurve(t, 32.55f, 0.20f, fromStart = true)
         TrailerCaption(
           title = if (inCeilingCut) "TAVAN-11" else "SÜRÜNGEN-07",
-          subtitle = if (inCeilingCut) "YUKARIYA BAK! • HAVALANDIRMADAN İNER" else "GÖLGELERDE SÜRÜNÜR • İŞARET FİŞEĞİNDEN KAÇAR",
+          subtitle = if (inCeilingCut) "YUKARIYA BAK! • TAVANDA SÜRÜNÜP İNER" else "GÖLGELERDE SÜRÜNÜR • İŞARET FİŞEĞİNDEN KAÇAR",
           accentColor = if (inCeilingCut) Color.rgb(255, 112, 67) else Color.rgb(57, 255, 136),
-          alpha = windowFade(t, 31.32f, 35.68f, 0.20f),
+          alpha = windowFade(t, 31.25f, 35.72f, 0.18f),
           blackFade = 0f,
           actLabel = if (inCeilingCut) "TAVAN PUSUSU" else "GÜNEY KORİDORU",
-          titleProgress = if (inCeilingCut) ((t - 33.38f) / 0.26f).coerceIn(0f, 1f) else ((t - 31.32f) / 0.34f).coerceIn(0f, 1f),
-          exitProgress = ((t - 35.42f) / 0.28f).coerceIn(0f, 1f),
-          glitchBurst = max(max(screech * 0.72f, dropBoom * 0.85f), preBreachClose * 0.92f),
-          flashAmount = max(max(whipIn * 0.38f, screech * 0.52f), max(dropBoom * 0.72f, cutTilt * 0.45f)),
+          titleProgress = if (inCeilingCut) ((t - 32.58f) / 0.24f).coerceIn(0f, 1f) else ((t - 31.25f) / 0.30f).coerceIn(0f, 1f),
+          exitProgress = ((t - 35.46f) / 0.26f).coerceIn(0f, 1f),
+          glitchBurst = max(max(screech * 0.35f, dropBoom * 0.78f), preBreachClose * 0.90f),
+          flashAmount = max(max(whipIn * 0.32f, screech * 0.28f), max(dropBoom * 0.68f, cutTilt * 0.30f)),
           flashColor = if (inCeilingCut) Color3(1f, 0.45f, 0.22f) else Color3(0.22f, 1f, 0.54f),
-          whipStreak = if (inCeilingCut) cutTilt else whipIn,
+          whipStreak = if (inCeilingCut) cutTilt * 0.7f else whipIn,
           shutterWipe = preBreachClose,
           shutterStyle = if (preBreachClose > 0f) 2 else 0,
-          pulseEnergy = 0.55f + max(screech, dropBoom) * 0.45f,
-          chromaBoost = screech > 0.1f || dropBoom > 0.1f || preBreachClose > 0.1f,
+          pulseEnergy = 0.50f + max(screech * 0.3f, dropBoom * 0.5f),
+          chromaBoost = dropBoom > 0.12f || preBreachClose > 0.1f,
         )
       }
 
@@ -1030,25 +1038,27 @@ class TrailerSceneEngine(
         val u = ((t - 55.0f) / 5.0f).coerceIn(0f, 1f)
         val sill = StationMap.gridToWorld(10.5f, 13.5f)
         yanki.x = sill.x; yanki.y = 0f; yanki.z = sill.z; yanki.yaw = 0f; yanki.state = "PATROL"
-        tavan.x = sill.x - 1.5f + u * 2.2f
+        val ceilReveal = StationMap.gridToWorld(10.5f, 15.2f)
+        tavan.x = ceilReveal.x + GlMath.lerp(-1.2f, 0.9f, u)
         tavan.y = TavanAvcisiMonster.CEILING_Y
-        tavan.z = sill.z - 0.8f
+        tavan.z = ceilReveal.z
         tavan.yaw = GlMath.HALF_PI
         tavan.state = "CEILING_STALK"
 
-        val c0 = StationMap.gridToWorld(10.5f, 16.0f)
+        val c0 = StationMap.gridToWorld(10.5f, 16.5f)
         val c1 = StationMap.gridToWorld(10.5f, 19.6f)
         val slamFlash = pulseDecay(t, 55.0f, 3.8f)
         val openDoors = (1f - (t - 55.0f) / 0.34f).coerceIn(0f, 1f)
         val outroBlack = if (t > 59.05f) ((t - 59.05f) / 0.95f).coerceIn(0f, 1f) else 0f
 
         setLookCamera(
-          c0.x, 1.56f, GlMath.lerp(c0.z, c1.z, easeOutCubic(u)),
-          sill.x, 1.48f, sill.z,
-          fov = GlMath.lerp(72f, 54f, easeOutCubic(u)) - slamFlash * 6f,
+          c0.x, 1.48f, GlMath.lerp(c0.z, c1.z, easeOutCubic(u)),
+          sill.x, 2.15f, sill.z,
+          fov = GlMath.lerp(82f, 68f, easeOutCubic(u)) - slamFlash * 5f,
           rollDeg = GlMath.lerp(4.0f, 0f, easeOutCubic((u * 2.2f).coerceIn(0f, 1f))),
         )
-        camera.flashlightOn = false
+        camera.flashlightOn = true
+        camera.flashlightIntensity = 6.2f
         camera.sanityRatio = 0.85f
 
         TrailerCaption(

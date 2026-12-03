@@ -714,7 +714,7 @@ class TavanAvcisiMonster(waypoints: List<WorldXZ>) : BaseMonster(
   startZ = (waypoints.getOrNull(0) ?: StationMap.gridToWorld(10.5f, 8.5f)).z,
 ) {
   companion object {
-    const val CEILING_Y = StationMap.WALL_HEIGHT - 0.14f
+    const val CEILING_Y = StationMap.WALL_HEIGHT - 0.34f
   }
 
   var ceilingDropBurstPending: Boolean = false
