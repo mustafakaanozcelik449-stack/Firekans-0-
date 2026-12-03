@@ -2,7 +2,7 @@
 
 **Frekans-0: Yankı**, tamamen yerel **Kotlin + Jetpack Compose + özel OpenGL ES 3.0 motoru** ile sıfırdan geliştirilmiş, karanlık bir yeraltı karantina tesisinde geçen birinci şahıs 3B hayatta kalma-korku Android oyunudur. İstersen internetsiz tek başına hayatta kal, istersen aynı Wi-Fi/Hotspot üzerinden ya da internet aracılığıyla arkadaşlarınla gerçek zamanlı eşli (**Co-op**) ve uzamsal sesli sohbetli olarak istasyondan kaçmaya çalış.
 
-> **Görevin:** 72 saat önce iletişimi kesilen yeraltı araştırma tesisinde **3 sigortayı** bulup Jeneratör Holü'ne tak, erişim kartlarıyla kilitli güvenlik kapılarını aç, **Ana Sunucu Terminali**ne güç ver, **4 basamaklı tahliye şifresini** çöz ve seni dinleyen varlıklara yakalanmadan **Tahliye Hangarı**ndan sağ çık.
+> **Görevin:** 72 saat önce iletişimi kesilen yeraltı araştırma tesisinde **3 sigortayı** bulup Jeneratör Holü'ne tak, erişim kartlarıyla kilitli güvenlik kapılarını aç, **Ana Sunucu Terminali**ne güç ver, **4 basamaklı tahliye şifresini** çöz ve hem koridorlarda hem de tavan havalandırmalarında seni avlayan varlıklara yakalanmadan **Tahliye Hangarı**ndan sağ çık.
 
 ---
 
@@ -35,14 +35,14 @@ Birden fazla oyuncunun aynı 3B lobi alanında buluşup farklı kapasiteli asans
 ### 3. Gerçek Zamanlı Co-op ve Uzamsal Yakınlık Sesli Sohbeti
 - **İnternet Üzerinden (Online Co-op):** Oda eşleşmesi için Firebase Firestore sinyalleşmesi kullanılır; ardından cihazlar Google'ın ücretsiz **STUN sunucuları** (`stun.l.google.com:19302`) üzerinden **UDP Hole Punching** ile doğrudan telefondan telefona P2P tünel kurar.
 - **Yerel Ağ (Wi-Fi / Hotspot) Co-op:** İnternet olmadan aynı ağda **UDP yayın keşfi** (port `47701`) ve güvenilir TCP paketleriyle **Hızlı Eşleşme**, **4 Haneli Oda Kur** ve **Odaya Katıl** modları çalışır.
-- **Canlı Senkronizasyon:** Açılan kapılar, kullanılan anahtar kartları, sigorta yerleştirmeleri, işaret fişekleri, şok etkileri, karakter animasyonları ve yaratık konumları oyuncular arasında senkronize edilir.
+- **Canlı Senkronizasyon:** Açılan kapılar, kullanılan anahtar kartları, sigorta yerleştirmeleri, işaret fişekleri, şok etkileri, karakter animasyonları ve yaratıkların hem yatay hem de tavan yükseklik konumları oyuncular arasında senkronize edilir.
 - **16 kHz Uzamsal Yakınlık Sesli Sohbeti:** Takım arkadaşlarının sesi istasyon içindeki uzaklıklarına ve yönlerine göre gerçek zamanlı değişir; ancak yüksek sesle konuşmak yakındaki yaratıkları da üzerine çekebilir.
 
 ---
 
-## İstasyondaki Tehditler (4 Ana Yaratık)
+## İstasyondaki Tehditler (5 Ana Yaratık)
 
-Her yaratık özel kabartmalı (**normal-mapped**) ve yontulmuş 3B modelle, özgün hareket/ses yapay zekâsıyla istasyonda devriye gezer:
+Tüm ana yaratıklar iskelet animasyonlu yüksek detaylı 3B `.glb` modeller, prosedürel normal haritalar (**normal-mapped PBR**) ve özgün yapay zekâ davranışlarıyla istasyonda devriye gezer:
 
 | Varlık | Tür / Özellik | Hayatta Kalma İpucu |
 | :--- | :--- | :--- |
@@ -50,12 +50,13 @@ Her yaratık özel kabartmalı (**normal-mapped**) ve yontulmuş 3B modelle, öz
 | **Gölge-04** | Kör Çığlıkçı | Tamamen kördür ancak ayak seslerini, koşmayı ve mikrofon gürültüsünü çok uzaktan duyar. Yakınındayken **eğil**, sus veya dolaba saklan. |
 | **Sürüngen-07** | Hızlı Koridor Avcısı | Koridorlarda hızla avlanır. Yüksek ışıklı **İşaret Fişeği** atıldığında panikleyip geri püskürtülür. |
 | **Nöbetçi-09** | Ağır Zırhlı Muhafız | Zırhlı gövdesiyle açık kapıları itip geçebilir. **Yüksek Voltaj Şok Cihazı (Taser)** ile geçici olarak felç edilebilir. |
+| **Tavan-11** | Tavan Havalandırma Avcısı | Tavandaki havalandırma kanallarında **ters şekilde sürünerek** üstünden yaklaşır ve pusu kurup aşağı atlar. Kafanı **yukarı kaldırıp** fener veya **UV ışığı** tutarak onu püskürtebilir, **Taser** ile tavandan düşürebilirsin. |
 
 ---
 
 ## Hayatta Kalan Müttefik NPC'ler ve Yoldaş Sistemi
 
-İstasyonun farklı noktalarında hayatta kalmayı başarmış 4 müttefikle konuşabilir, onlardan ekipman/ipucu alabilir ve sırtını korumaları için **yoldaş olarak yanına katabilirsin**:
+İstasyonun farklı noktalarında hayatta kalmayı başarmış 4 iskelet animasyonlu müttefikle konuşabilir, onlardan ekipman/ipucu alabilir ve hem yerdeki hem de tavandaki tehditlere karşı sırtını korumaları için **yoldaş olarak yanına katabilirsin**:
 
 - **Dr. Selin Kaya *(Baş Virolog)*:** Karantina durumu hakkında kritik bilgi ve tıbbi destek sağlar; **Biyo-İşaret Tabancası** ile yaratıkları geri püskürtür.
 - **Teknisyen Kerem *(Sistem Mühendisi)*:** Yaralı hâline rağmen **İşaret Fişeği Tabancası** ile koruma sağlar; sana işaret fişeği ve yedek pil verir.
@@ -72,17 +73,26 @@ Her yaratık özel kabartmalı (**normal-mapped**) ve yontulmuş 3B modelle, öz
 - **Ana Karantina Holü** *(Başlangıç Güvenli Alanı & Komuta Masası)*
 - **Karantina Koğuşu** *(Seviye-1 Mavi Erişim Kartı bölgesi)*
 - **Morg (-04°C)** *(Seviye-1 kilitli bölge & Seviye-2 Kırmızı Kart)*
-- **Merkez Koridor** & **Tıbbi Laboratuvar**
+- **Merkez Koridor** & **Tıbbi Laboratuvar** *(Tavan havalandırma şaftları ve gizli UV yazıları)*
 - **Sunucu Salonu** *(Ana Sunucu Terminali)*
 - **Jeneratör Türbin Holü** *(Seviye-2 kilitli bölge & 3 Sigorta Panosu)*
 - **Güney Tahliye Koridoru** & **Tahliye Hangarı** *(4 haneli şifre terminali ve dev hava kilidi kapısı)*
 
-### Envanter (`ÇANTA`), Nesneler ve Gizlilik
-- **El Feneri & UV Fener Modülü:** Pil tüketimini yönet; UV modunu açarak duvarlardaki gizli fosforlu yazıları ve şifre/kart ipuçlarını ortaya çıkar.
-- **Ekipmanlar:** Yedek Pil, Acil İlaç Çantası, Sakinleştirici Hap *(akıl sağlığını toparlar)*, İşaret Fişeği, Yüksek Voltaj Şok Cihazı *(Taser)*.
+### Envanter (`ÇANTA`), El Feneri ve Gizlilik
+- **Tam Dikey Bakışlı El Feneri & UV Modülü:** Genişletilmiş dikey kamera açısıyla tavanları ve havalandırma kanallarını kesintisiz aydınlatabilir; UV modunu açarak duvarlardaki gizli fosforlu yazıları okuyup **Tavan-11** gibi tavan tehditlerini geriye püskürtebilirsin.
+- **Ekipmanlar:** Yedek Pil, Acil İlaç Çantası, Sakinleştirici Hap *(akıl sağlığını toparlar)*, İşaret Fişeği, 3B hedefli Yüksek Voltaj Şok Cihazı *(Taser — tavandaki yaratıklara da nişan alabilir)*.
 - **Metal Dolaplar:** Devriye atan yaratıklardan saklanmak için dolapların içine girip nefesini tut.
 - **Kara Kutu Kayıtları & Tehdit Dosyası:** İstasyondaki 4 Kara Kutu ses kaydını topla, Çanta içinden istediğin zaman tekrar dinle ve canlı istasyon haritası üzerinden kendi konumunu, kapıları ve sigorta noktalarını takip et.
 - **Zemin Akustiği & Akıl Sağlığı:** Beton, metal ızgara, hastane fayansı ve su birikintileri üzerinde yürümek farklı adım sesleri ve yankılar çıkarır; yüksek gerilim ve karanlık akıl sağlığını (**Sanity**) düşürür.
+
+---
+
+## Oyun İçi 3D Sinematik Tanıtım Videosu & MP4 Kaydı
+
+Lobi ekranından doğrudan açılabilen **Tanıtım Videosu Stüdyosu**, harici video dosyası içermeden tüm tanıtımı cihaz üzerinde gerçek zamanlı **OpenGL ES 3.0** ve **prosedürel ses sentezi** ile oluşturur:
+- **60 Saniyelik Dinamik 3D Kurgu:** Asansör şaftı düşüşü, Dr. Selin karşılaşması, UV duvar keşfi, **Yankı-01**, **Gölge-04**, **Sürüngen-07**, tavandan pusu kuran **Tavan-11** ve **Nöbetçi-09** çatışmalarını whip-pan, shutter-wipe, anamorfik lens parlaması ve CRT glitch geçişleriyle sunar.
+- **Senkronize Ses ve Müzik:** 24 kHz stereo PCM olarak sentezlenen gerilim müziği, sirenler, canavar kükremeleri, tavan havalandırma tıkırtıları ve atlama darbeleriyle tam zamanlı çalışır.
+- **Doğrudan MP4 Dışa Aktarma:** Tanıtım videosunu farklı kalite profillerinde doğrudan telefonuna **MP4** dosyası olarak kaydedip paylaşabilirsin.
 
 ---
 
@@ -97,16 +107,16 @@ Ayarlar menüsünden açılabilen **Saçmalık Modu**, ciddi korku atmosferini t
 
 ---
 
-## 3D Grafik Motoru, Ses Sistemi ve Cihaz Uyumu
+## 3D Grafik Motoru, Performans Optimizasyonu ve Ses/Titreşim
 
-### Özel OpenGL ES 3.0 Render Motoru
-- **Kabartmalı (Normal-Mapped) Modeller:** Tüm ana yaratıklar, müttefik NPC'ler, co-op takım arkadaşları, birinci şahıs el/fener modeli ve Saçmalık Modu karakterleri yontulmuş 3D geometri ve prosedürel normal haritalarla çizilir.
-- **Işık ve Post-Processing:** Konik el feneri, düşük pilde ışık titremesi, dinamik gölge haritaları, su birikintisi yüzey yansımaları, hacimsel ışık huzmesi (volumetric beam), HDR Bloom, kromatik sapma ve film greni.
-- **7 Grafik Profili:** `PERFORMANS` (0.55x ölçek / 30 FPS çökme önleyici), `DÜŞÜK`, `ORTA`, `YÜKSEK`, `ULTRA`, `4K SİNEMATİK` (2.5x süper örnekleme, 4096px gölge, 16x anizotropik filtreleme, 120 FPS desteği) ve `ÖZEL`.
+### Özel OpenGL ES 3.0 Render Motoru & Optimizasyon
+- **İskelet Animasyonlu GLB ve PBR Dokular:** Tüm ana yaratıklar ve NPC'ler `GlbModelLoader` & `GlbAnimator` ile iskelet kemik geçişleriyle çizilir; dünya geometrisi duvar komşuluk elemesi, statik metal/havalandırma birleştirme (**Static Mesh Batching**), görüş alanı/duvar arkası görünürlük elemesi (**occlusion culling**), shader uniform durum önbelleği ve cihaz RAM sınıfına göre (`DeviceMemoryTier`) otomatik doku boyutlandırması ile yüksek FPS hedefler.
+- **Işık ve Post-Processing:** Tam ortonormal konik el feneri projeksiyonu (yukarı/aşağı bakışta ışığı kaybetmeyen cookie eşlemesi), düşük pilde ışık titremesi, dinamik gölge haritaları, su birikintisi yüzey yansımaları, hacimsel ışık huzmesi, HDR Bloom, kromatik sapma ve film greni.
+- **7 Grafik Profili:** `PERFORMANS` (0.50x ölçek, gölge ve post-FX kapalı, çökme önleyici), `DÜŞÜK` (0.72x ölçek), `ORTA` (0.92x optimize), `YÜKSEK`, `ULTRA`, `4K SİNEMATİK` (2.0x / 2160p'ye kadar süper örnekleme, 4096px gölge, 16x anizotropik filtreleme) ve `ÖZEL`.
 
-### Prosedürel Gerçek Zamanlı Ses Motoru (`NativeAudioEngine`)
-- Harici ses dosyası bağımlılığı olmadan **24 kHz stereo PCM** akışı üzerinde gerçek zamanlı sentezlenmiş ses efektleri, 40 eşzamanlı 3D konumsal ses kanalı, sığınak yankısı (reverb) ve gerilime göre değişen adaptif korku müziği.
-- Ayarlanabilir ses profilleri (`TAM`, `HAFİF`, `SESSİZ`), ana ses seviyesi ve titreşim (**Haptic**) yoğunluğu.
+### Prosedürel Ses Motoru ve Dokunsal Titreşim (Haptic)
+- **Gerçek Zamanlı 3D Ses (`NativeAudioEngine`):** Harici ses dosyası bağımlılığı olmadan **24 kHz stereo PCM** akışı üzerinde sentezlenmiş ses efektleri, 40 eşzamanlı 3D konumsal ses kanalı, sığınak yankısı (reverb) ve gerilime göre değişen adaptif korku müziği (`TAM`, `HAFİF`, `SESSİZ`).
+- **Dokunsal Titreşim Motoru (`NativeHapticEngine`):** Canavar yakınlığı nabzı, jumpscare, yakalanma mücadelesi, tavandan atlama darbesi, şok tabancası, kilitli kapı ve bastığınız zemine göre (su birikintisi, metal, fayans, beton) özelleştirilmiş telefon titreşimleri; ayarlardan **%25 – %150** yoğunluk kontrolü.
 
 ### Akıllı Sanal Yatay Mod (Sensör Koruması)
 - Ekran döndürme/jiroskop sensörü arızalı veya dikey kilitli kalan telefonlarda oyun bunu otomatik algılar ve tüm arayüz ile 3D kamerayı **90° sanal yatay** olarak oynanabilir hâle getirir.
@@ -127,8 +137,8 @@ Ayarlar menüsünden açılabilen **Saçmalık Modu**, ciddi korku atmosferini t
 ## Teknoloji Altyapısı
 
 - **Dil & Arayüz:** Kotlin, Jetpack Compose, Material 3, StateFlow / ViewModel, DataStore Preferences
-- **3D Grafik Motoru:** Yerel OpenGL ES 3.0 (`GLSurfaceView`, özel GLSL shader'lar, prosedürel PBR/normal-map dokular ve yontulmuş 3D ağlar)
-- **Ses & Haptic:** Android `AudioTrack` / `AudioRecord` (24 kHz prosedürel PCM mikseri + 16 kHz sesli sohbet), `Vibrator`
+- **3D Grafik Motoru:** Yerel OpenGL ES 3.0 (`GLSurfaceView`, özel GLSL shader'lar, GLB iskelet animasyonları, prosedürel PBR/normal-map dokular ve birleştirilmiş dünya geometrisi)
+- **Video & Ses Üretimi:** Android `AudioTrack` / `AudioRecord` (24 kHz prosedürel PCM mikseri + 16 kHz sesli sohbet), `MediaCodec` / `MediaMuxer` donanımsal MP4 tanıtım dışa aktarma, `Vibrator` dokunsal geribildirim
 - **Çok Oyunculu Ağ:**
   - İnternet Co-op: Firebase Firestore sinyalleşmesi + RFC 5389 STUN + UDP Hole Punching P2P
   - Yerel Co-op: UDP Broadcast keşfi (port `47701`) + TCP senkronizasyonu
