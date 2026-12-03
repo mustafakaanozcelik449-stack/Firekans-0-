@@ -10,8 +10,10 @@ import com.example.gles.core.MaterialTexPair
 import com.example.gles.core.MeshBuilders
 import com.example.gles.core.MeshRegistry
 import com.example.gles.core.SculptedMeshes
+import com.example.gles.core.GlMath
 import com.example.gles.core.TextureRegistry
 import com.example.gles.world.StationWorldRenderer
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -559,6 +561,121 @@ object MonsterModelRenderer {
     st.rotateY(pYaw)
     renderer.setMaterial(diffuse = assets.armorPair.diffuse, normal = assets.armorPair.normal, baseColorHex = 0x36414a, metallic = 0.80f, roughness = 0.34f, horrorSkin = 1.4f)
     st.push(); st.translate(0f, 1.3f, 0f); st.scale(0.85f, 1.15f, 0.75f); renderer.drawMesh(assets.roundedBox); st.pop()
+    st.pop()
+  }
+
+  fun drawTavan(m: TavanAvcisiMonster, renderer: StationWorldRenderer, assets: MonsterGpuAssets, t: Float) {
+    val st = renderer.stack
+    val px = if (m.grabActive) m.grabX else m.x
+    val py = if (m.grabActive) m.grabY + 0.55f else m.y
+    val pz = if (m.grabActive) m.grabZ else m.z
+    val pYaw = if (m.grabActive) m.grabYaw else m.yaw
+    val shocked = m.shockTimer > 0f
+    val chasing = m.state == "CHASE" || m.state == "CEILING_STALK" || m.state == "CEILING_DROP" || m.grabActive
+    val dt = m.animState.updateSpatial(px, pz, pYaw, t)
+    val moving = m.animState.smoothedSpeed > 0.16f || m.state == "CEILING_DROP" || m.state == "CEILING_CLIMB"
+
+    val heightFrac = if (m.grabActive) 0f else (py / TavanAvcisiMonster.CEILING_Y).coerceIn(0f, 1f)
+    val flipRoll = PI.toFloat() * GlMath.smoothstep(0.15f, 0.72f, heightFrac)
+
+    m.auraColorHex = when {
+      shocked -> 0x26c6da
+      m.state == "CEILING_DROP" -> 0xff1744
+      chasing -> 0xff3d00
+      else -> 0x8f1d0e
+    }
+    m.auraIntensity = when {
+      shocked -> 2.15f
+      m.state == "CEILING_DROP" -> 1.15f
+      chasing -> 0.58f
+      else -> 0.14f
+    }
+    m.auraHeight = if (heightFrac > 0.5f) -0.45f else 0.82f
+    m.auraRange = if (shocked) 4.6f else if (chasing) 3.8f else 2.8f
+
+    val model = assets.surungenModel
+    val anim = assets.surungenAnim
+    if (model != null && anim != null) {
+      val clipName = when {
+        m.grabActive || m.state == "CEILING_DROP" -> "Attack"
+        shocked -> "Hit"
+        moving && chasing -> "Run"
+        moving -> "Walk"
+        else -> "Idle"
+      }
+      val loop = !shocked
+      val rate = when {
+        m.grabActive -> 1.15f
+        m.state == "CEILING_DROP" -> 1.45f
+        shocked -> 0.90f
+        moving && chasing -> (m.animState.smoothedSpeed / 3.8f).coerceIn(0.95f, 1.38f)
+        moving -> (m.animState.smoothedSpeed / 2.4f).coerceIn(0.88f, 1.25f)
+        else -> 1.0f
+      }
+      val clip = model.findClip(clipName, "Walk", "Idle")
+      val sPulse = shockTint(shocked, t)
+      val turnLean = (m.animState.turnRate * 0.08f).coerceIn(-0.22f, 0.22f)
+
+      st.push()
+      st.translate(px, py, pz)
+      st.rotateY(pYaw)
+      st.rotateZ(flipRoll)
+      st.scale(0.86f, 0.80f, 0.86f)
+      m.animState.stepAndDraw(
+        animator = anim,
+        renderer = renderer,
+        clip = clip,
+        dt = dt,
+        loop = loop,
+        rate = rate,
+        transitionSec = if (m.grabActive || shocked || m.state == "CEILING_DROP") 0.12f else 0.20f,
+        jointOverlay = { nodeName, rotQ, off, _, _ ->
+          when {
+            nodeName == "Body" -> {
+              val divePitch = when {
+                m.grabActive -> -0.30f
+                m.state == "CEILING_DROP" -> 0.55f
+                else -> 0f
+              }
+              val shockRoll = if (shocked) sin(t * 48f) * 0.20f else 0f
+              GlbAnimator.rotateJointEuler(rotQ, off, divePitch, turnLean * 0.5f, shockRoll + turnLean)
+            }
+            shocked && nodeName.startsWith("Shoulder") -> {
+              GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 46f) * 0.22f, 0f, cos(t * 42f) * 0.22f)
+            }
+          }
+        },
+        matResolver = { _ ->
+          if (sPulse != 0) {
+            val c = Color3.fromHex(sPulse)
+            GlbMatOverride(
+              r = c.r, g = c.g, b = c.b,
+              roughness = 0.24f, metallic = 0.45f,
+              emissiveHex = 0x167888, emissiveIntensity = 0.55f,
+              horrorSkin = 1.8f,
+            )
+          } else {
+            GlbMatOverride(
+              r = 0.72f, g = 0.24f, b = 0.20f,
+              roughness = 0.20f, metallic = 0.52f,
+              emissiveHex = if (chasing) 0x5c0a04 else 0x220402,
+              emissiveIntensity = if (chasing) 0.55f else 0.20f,
+              horrorSkin = 1.95f,
+              normalOverride = assets.redSinew.normal,
+            )
+          }
+        },
+      )
+      st.pop()
+      return
+    }
+
+    st.push()
+    st.translate(px, py, pz)
+    st.rotateY(pYaw)
+    st.rotateZ(flipRoll)
+    renderer.setMaterial(diffuse = assets.redSinew.diffuse, normal = assets.redSinew.normal, baseColorHex = 0x521814, roughness = 0.22f, horrorSkin = 1.85f)
+    st.push(); st.translate(0f, 0.45f, 0f); st.scale(0.60f, 0.38f, 0.80f); renderer.drawMesh(assets.unitSphere); st.pop()
     st.pop()
   }
 }

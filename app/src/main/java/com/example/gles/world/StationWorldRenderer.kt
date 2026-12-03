@@ -79,11 +79,41 @@ class StationWorldRenderer(
   private val projMat = FloatArray(16)
   private val viewProjMat = FloatArray(16)
 
-  // Dynamic light gather buffers (max 10 nearest lights to camera)
-  private val activeLights = ArrayList<DynamicPointLight>(64)
+  // Dynamic light gather pool + zero-alloc top-K selection (max 10 nearest lights to camera)
+  private val lightPool = Array(64) { DynamicPointLight(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+  private val candLights = arrayOfNulls<DynamicPointLight>(128)
+  private val candDistSq = FloatArray(128)
+  private val selectedIdx = IntArray(BunkerWorldShader.MAX_POINT_LIGHTS)
   private val pointPosArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS * 3)
   private val pointColArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS * 3)
   private val pointRangeArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS)
+
+  private var currentPreset: GraphicsQualityPreset = GraphicsQualityPreset.MEDIUM
+  private val targetDims = IntArray(2)
+
+  var cullFaceEnabled: Boolean = false
+    private set
+  private var cachedDiffuseId: Int = -1
+  private var cachedNormalId: Int = -1
+  private var cachedHasDiffuse: Int = -1
+  private var cachedHasNormal: Int = -1
+  private var cachedNormalStrength: Float = Float.NaN
+  private var cachedBaseR: Float = Float.NaN
+  private var cachedBaseG: Float = Float.NaN
+  private var cachedBaseB: Float = Float.NaN
+  private var cachedBaseA: Float = Float.NaN
+  private var cachedEmissiveR: Float = Float.NaN
+  private var cachedEmissiveG: Float = Float.NaN
+  private var cachedEmissiveB: Float = Float.NaN
+  private var cachedEmissiveIntensity: Float = Float.NaN
+  private var cachedMetallic: Float = Float.NaN
+  private var cachedRoughness: Float = Float.NaN
+  private var cachedUvRepeatX: Float = Float.NaN
+  private var cachedUvRepeatY: Float = Float.NaN
+  private var cachedUnlit: Int = -1
+  private var cachedUvClue: Float = Float.NaN
+  private var cachedHorrorSkin: Float = Float.NaN
+  private var cachedSkinned: Int = -1
 
   // Shared & batched world geometry meshes
   private lateinit var floorPlaneMesh: GpuMesh
@@ -277,6 +307,23 @@ class StationWorldRenderer(
         openEnded = true,
       )
     }
+    // Overhead air-duct trunk & recessed ceiling ventilation hatches where overhead ambushers crawl
+    val southCorridorZ = StationMap.gridToWorld(10.5f, 17f).z
+    metalBatch.addBox(0f, StationMap.WALL_HEIGHT - 0.16f, p8.z, totalW - 7f, 0.30f, 0.86f, drawTop = false)
+    metalBatch.addBox(0f, StationMap.WALL_HEIGHT - 0.16f, southCorridorZ, totalW - 9f, 0.28f, 0.78f, drawTop = false)
+    for (v in state.ceilingVents) {
+      stack.push()
+      stack.translate(v.x, StationMap.WALL_HEIGHT - 0.06f, v.z)
+      stack.rotateY(v.rotY)
+      stack.push(); stack.translate(0f, -0.02f, -0.62f); metalBatch.addTransformedBox(stack.current, 1.36f, 0.14f, 0.12f, drawTop = false); stack.pop()
+      stack.push(); stack.translate(0f, -0.02f, 0.62f); metalBatch.addTransformedBox(stack.current, 1.36f, 0.14f, 0.12f, drawTop = false); stack.pop()
+      stack.push(); stack.translate(-0.62f, -0.02f, 0f); metalBatch.addTransformedBox(stack.current, 0.12f, 0.14f, 1.12f, drawTop = false); stack.pop()
+      stack.push(); stack.translate(0.62f, -0.02f, 0f); metalBatch.addTransformedBox(stack.current, 0.12f, 0.14f, 1.12f, drawTop = false); stack.pop()
+      for (lx in floatArrayOf(-0.38f, -0.14f, 0.14f, 0.38f)) {
+        stack.push(); stack.translate(lx, -0.05f, 0f); stack.rotateZ(0.32f); metalBatch.addTransformedBox(stack.current, 0.05f, 0.09f, 1.10f); stack.pop()
+      }
+      stack.pop()
+    }
 
     state.roomLights.forEachIndexed { idx, cfg ->
       stack.push()
@@ -362,21 +409,97 @@ class StationWorldRenderer(
     }
   }
 
+  fun computeTargetResolution(screenW: Int, screenH: Int, settings: GraphicsSettings, outDims: IntArray) {
+    val minScreen = minOf(screenW, screenH).coerceAtLeast(1)
+    val (scaleCap, shortCap) = when (settings.preset) {
+      GraphicsQualityPreset.PERFORMANCE -> 0.50f to 420
+      GraphicsQualityPreset.LOW -> 0.72f to 576
+      GraphicsQualityPreset.MEDIUM -> 0.92f to 780
+      GraphicsQualityPreset.HIGH -> 1.0f to 1080
+      GraphicsQualityPreset.ULTRA -> 1.25f to 1280
+      GraphicsQualityPreset.EXTREME_4K -> 2.0f to 2160
+      GraphicsQualityPreset.CUSTOM -> settings.resolutionScale to 2160
+    }
+    var effScale = minOf(settings.resolutionScale, scaleCap)
+    val shortAfterScale = minScreen * effScale
+    if (shortAfterScale > shortCap) {
+      effScale = shortCap.toFloat() / minScreen.toFloat()
+    }
+    outDims[0] = (screenW * effScale).toInt().coerceAtLeast(160)
+    outDims[1] = (screenH * effScale).toInt().coerceAtLeast(100)
+  }
+
+  fun setCullFace(enabled: Boolean) {
+    if (cullFaceEnabled == enabled) return
+    cullFaceEnabled = enabled
+    if (enabled) {
+      GLES30.glEnable(GLES30.GL_CULL_FACE)
+    } else {
+      GLES30.glDisable(GLES30.GL_CULL_FACE)
+    }
+  }
+
+  fun resetFrameShaderCache(preset: GraphicsQualityPreset) {
+    currentPreset = preset
+    cachedDiffuseId = -1
+    cachedNormalId = -1
+    cachedHasDiffuse = -1
+    cachedHasNormal = -1
+    cachedNormalStrength = Float.NaN
+    cachedBaseR = Float.NaN
+    cachedBaseG = Float.NaN
+    cachedBaseB = Float.NaN
+    cachedBaseA = Float.NaN
+    cachedEmissiveR = Float.NaN
+    cachedEmissiveG = Float.NaN
+    cachedEmissiveB = Float.NaN
+    cachedEmissiveIntensity = Float.NaN
+    cachedMetallic = Float.NaN
+    cachedRoughness = Float.NaN
+    cachedUvRepeatX = Float.NaN
+    cachedUvRepeatY = Float.NaN
+    cachedUnlit = -1
+    cachedUvClue = Float.NaN
+    cachedHorrorSkin = Float.NaN
+    cachedSkinned = -1
+    cullFaceEnabled = false
+    GLES30.glDisable(GLES30.GL_CULL_FACE)
+    GLES30.glCullFace(GLES30.GL_BACK)
+    GLES30.glFrontFace(GLES30.GL_CCW)
+  }
+
   fun isVisibleFrom(
     cam: CameraRenderState,
     wx: Float,
     wz: Float,
     maxDistSq: Float = 900f,
     marginCos: Float = -0.35f,
+    cullByWalls: Boolean = false,
   ): Boolean {
+    val tierDistFactor = when (currentPreset) {
+      GraphicsQualityPreset.PERFORMANCE -> 0.45f
+      GraphicsQualityPreset.LOW -> 0.65f
+      GraphicsQualityPreset.MEDIUM -> 0.85f
+      else -> 1.0f
+    }
+    val effMaxDistSq = maxDistSq * tierDistFactor
     val dx = wx - cam.pos.x
     val dz = wz - cam.pos.z
     val dSq = dx * dx + dz * dz
-    if (dSq > maxDistSq) return false
-    if (dSq < 12f) return true
-    val invLen = 1f / kotlin.math.sqrt(dSq)
-    val dot = (dx * cam.forward.x + dz * cam.forward.z) * invLen
-    return dot >= marginCos
+    if (dSq > effMaxDistSq) return false
+    if (dSq >= 12f) {
+      val hFwdLenSq = cam.forward.x * cam.forward.x + cam.forward.z * cam.forward.z
+      if (hFwdLenSq > 0.06f && kotlin.math.abs(cam.forward.y) < 0.72f) {
+        val invLen = 1f / kotlin.math.sqrt(dSq)
+        val invFwd = 1f / kotlin.math.sqrt(hFwdLenSq)
+        val dot = ((dx * cam.forward.x + dz * cam.forward.z) * invLen) * invFwd
+        if (dot < marginCos) return false
+      }
+    }
+    if (cullByWalls && StationMap.isOccludedByWalls(cam.pos.x, cam.pos.z, wx, wz)) {
+      return false
+    }
+    return true
   }
 
   fun isVisibleNow(
@@ -384,10 +507,13 @@ class StationWorldRenderer(
     wz: Float,
     maxDistSq: Float = 900f,
     marginCos: Float = -0.35f,
-  ): Boolean = isVisibleFrom(lastCamera, wx, wz, maxDistSq, marginCos)
+    cullByWalls: Boolean = false,
+  ): Boolean = isVisibleFrom(lastCamera, wx, wz, maxDistSq, marginCos, cullByWalls)
 
   fun drawContactShadow(wx: Float, wz: Float, sx: Float, sz: Float, alpha: Float = 0.58f) {
     val tex = pack?.contactShadowTex ?: return
+    val prevCull = cullFaceEnabled
+    setCullFace(false)
     setMaterial(diffuse = tex, baseColorHex = 0x050608, alpha = alpha, unlit = true)
     stack.push()
     stack.translate(wx, 0.022f, wz)
@@ -395,6 +521,7 @@ class StationWorldRenderer(
     stack.scale(sx, sz, 1f)
     drawMesh(contactShadowMesh)
     stack.pop()
+    setCullFace(prevCull)
   }
 
   /**
@@ -413,15 +540,18 @@ class StationWorldRenderer(
   ) {
     lastCamera = cam
     val texPack = pack ?: return
-    val wantsPostFx = settings.preset != GraphicsQualityPreset.PERFORMANCE &&
+    val isPerf = settings.preset == GraphicsQualityPreset.PERFORMANCE
+    val wantsPostFx = !isPerf &&
       (settings.bloomEnabled || settings.sharpenAndChromaticEnabled || settings.filmGrainEnabled)
-    val needsFbo = wantsPostFx ||
-      abs(settings.resolutionScale - 1f) > 0.02f ||
-      cam.damageFlash > 0.01f ||
-      cam.sanityRatio < 0.99f
+    computeTargetResolution(screenW, screenH, settings, targetDims)
+    val renderW = targetDims[0]
+    val renderH = targetDims[1]
 
-    val renderW = (screenW * settings.resolutionScale).toInt().coerceAtLeast(160)
-    val renderH = (screenH * settings.resolutionScale).toInt().coerceAtLeast(100)
+    val needsFbo = wantsPostFx ||
+      renderW != screenW ||
+      renderH != screenH ||
+      cam.damageFlash > 0.01f ||
+      (!isPerf && cam.sanityRatio < 0.99f)
 
     val activeFbo = needsFbo && postFx.ensureTarget(renderW, renderH)
 
@@ -442,35 +572,64 @@ class StationWorldRenderer(
       viewMat,
       cam.pos.x, cam.pos.y, cam.pos.z,
       cam.pos.x + cam.forward.x, cam.pos.y + cam.forward.y, cam.pos.z + cam.forward.z,
+      cam.up.x, cam.up.y, cam.up.z,
     )
     Matrix.multiplyMM(viewProjMat, 0, projMat, 0, viewMat, 0)
 
-    gatherNearestLights(timeSec, cam.pos, extraPointLights)
-
-    val prog = shader.program
-    prog.use()
     val qualityTier = when (settings.preset) {
       GraphicsQualityPreset.PERFORMANCE -> 0
       GraphicsQualityPreset.LOW -> 1
       else -> 2
     }
+    val maxLights = when (qualityTier) {
+      0 -> 2
+      1 -> 4
+      else -> BunkerWorldShader.MAX_POINT_LIGHTS
+    }
+    val lightCount = gatherNearestLights(timeSec, cam.pos, extraPointLights, maxLights, qualityTier)
+
+    val prog = shader.program
+    prog.use()
+    resetFrameShaderCache(settings.preset)
     prog.setInt("uQualityTier", qualityTier)
     prog.setMat4("uViewProj", viewProjMat)
     prog.setVec3("uCameraPos", cam.pos.x, cam.pos.y, cam.pos.z)
     prog.setVec3("uAmbientSky", 0.013f, 0.017f, 0.022f)
     prog.setVec3("uAmbientGround", 0.004f, 0.006f, 0.008f)
     prog.setVec3("uFogColor", 0.003f, 0.005f, 0.008f)
-    prog.setFloat("uFogDensity", if (settings.preset == GraphicsQualityPreset.PERFORMANCE) 0.114f else 0.094f)
+    prog.setFloat("uFogDensity", if (isPerf) 0.114f else 0.094f)
     prog.setFloat("uExposure", settings.exposure * 0.84f)
 
-    // Bind flashlight cookie on texture unit 2
+    // Bind flashlight cookie on texture unit 2 (guaranteed orthonormal basis for any pitch)
     texPack.flashlightCookieTex.bind(2)
     prog.setInt("uFlashCookieMap", 2)
     prog.setInt("uHasFlashCookie", 1)
-    prog.setVec3("uFlashPos", cam.pos.x, cam.pos.y - 0.06f, cam.pos.z)
-    prog.setVec3("uFlashDir", cam.forward.x, cam.forward.y, cam.forward.z)
-    prog.setVec3("uFlashRight", cam.right.x, cam.right.y, cam.right.z)
-    prog.setVec3("uFlashUp", cam.up.x, cam.up.y, cam.up.z)
+    val fLen = kotlin.math.sqrt(
+      cam.forward.x * cam.forward.x + cam.forward.y * cam.forward.y + cam.forward.z * cam.forward.z
+    ).coerceAtLeast(1e-4f)
+    val fdx = cam.forward.x / fLen
+    val fdy = cam.forward.y / fLen
+    val fdz = cam.forward.z / fLen
+    var rx = cam.right.x
+    var ry = cam.right.y
+    var rz = cam.right.z
+    var ux = ry * fdz - rz * fdy
+    var uy = rz * fdx - rx * fdz
+    var uz = rx * fdy - ry * fdx
+    val uLenSq = ux * ux + uy * uy + uz * uz
+    if (uLenSq < 1e-6f) {
+      ux = 0f; uy = 1f; uz = 0f
+    } else {
+      val invU = 1f / kotlin.math.sqrt(uLenSq)
+      ux *= invU; uy *= invU; uz *= invU
+    }
+    rx = fdy * uz - fdz * uy
+    ry = fdz * ux - fdx * uz
+    rz = fdx * uy - fdy * ux
+    prog.setVec3("uFlashPos", cam.pos.x + fdx * 0.10f, cam.pos.y - 0.05f + fdy * 0.10f, cam.pos.z + fdz * 0.10f)
+    prog.setVec3("uFlashDir", fdx, fdy, fdz)
+    prog.setVec3("uFlashRight", rx, ry, rz)
+    prog.setVec3("uFlashUp", ux, uy, uz)
     if (cam.uvMode) {
       prog.setVec3("uFlashColor", 0.65f, 0.38f, 1.0f)
       prog.setInt("uFlashUvMode", 1)
@@ -481,47 +640,33 @@ class StationWorldRenderer(
     prog.setFloat("uFlashIntensity", if (cam.flashlightOn) cam.flashlightIntensity else 0f)
     prog.setFloat("uFlashCosInner", 0.90f)
     prog.setFloat("uFlashCosOuter", 0.68f)
-    prog.setFloat("uFlashRange", 26f)
+    prog.setFloat("uFlashRange", if (isPerf) 18f else if (qualityTier == 1) 22f else 26f)
 
-    // Bind dynamic point lights (kept intentionally moody so darkness & flashlight rule)
-    val maxLights = when (qualityTier) {
-      0 -> 4
-      1 -> 6
-      else -> BunkerWorldShader.MAX_POINT_LIGHTS
-    }
-    val lightCount = activeLights.size.coerceAtMost(maxLights)
-    for (i in 0 until lightCount) {
-      val l = activeLights[i]
-      pointPosArr[i * 3] = l.x
-      pointPosArr[i * 3 + 1] = l.y
-      pointPosArr[i * 3 + 2] = l.z
-      pointColArr[i * 3] = l.r * l.intensity * 0.17f
-      pointColArr[i * 3 + 1] = l.g * l.intensity * 0.17f
-      pointColArr[i * 3 + 2] = l.b * l.intensity * 0.17f
-      pointRangeArr[i] = l.range
-    }
     shader.setPointLights(pointPosArr, pointColArr, pointRangeArr, lightCount)
 
     prog.setInt("uDiffuseMap", 0)
     prog.setInt("uNormalMap", 1)
-    prog.setFloat("uUvClue", 0f)
-    prog.setFloat("uHorrorSkin", 0f)
+    cachedSkinned = 0
     shader.setSkinning(false)
 
     drawOpaqueWorld(timeSec, cam, texPack, settings)
+    setCullFace(false)
     onDrawExtraOpaque?.invoke(shader, viewProjMat)
+    setCullFace(false)
 
     // Transparent pass (decals, contact shadows, puddles, dust, volumetric shafts, halos)
     GLES30.glEnable(GLES30.GL_BLEND)
     GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
     GLES30.glDepthMask(false)
     drawTransparentWorld(timeSec, cam, texPack, settings)
+    setCullFace(false)
     onDrawExtraTransparent?.invoke(shader, viewProjMat)
+    setCullFace(false)
     GLES30.glDepthMask(true)
     GLES30.glDisable(GLES30.GL_BLEND)
 
     if (activeFbo) {
-      val vig = if (wantsPostFx) 0.34f + (1f - cam.sanityRatio) * 0.44f else (1f - cam.sanityRatio) * 0.32f
+      val vig = if (wantsPostFx) 0.34f + (1f - cam.sanityRatio) * 0.44f else 0f
       postFx.renderToScreen(
         screenW = screenW,
         screenH = screenH,
@@ -539,50 +684,112 @@ class StationWorldRenderer(
     timeSec: Float,
     camPos: Vec3,
     extra: List<DynamicPointLight>,
-  ) {
-    activeLights.clear()
-    for (rl in state.roomLights) {
+    maxLights: Int,
+    qualityTier: Int,
+  ): Int {
+    var poolIdx = 0
+    var candCount = 0
+    val cutoffBase = if (qualityTier == 0) 18f else 28f
+
+    fun pushLight(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, intensity: Float, range: Float) {
+      if (candCount >= candLights.size || poolIdx >= lightPool.size || intensity <= 0.01f) return
+      val dx = x - camPos.x
+      val dy = y - camPos.y
+      val dz = z - camPos.z
+      val dSq = dx * dx + dy * dy + dz * dz
+      val maxReach = cutoffBase + range
+      if (dSq > maxReach * maxReach) return
+      val slot = lightPool[poolIdx++]
+      slot.x = x; slot.y = y; slot.z = z
+      slot.r = r; slot.g = g; slot.b = b
+      slot.intensity = intensity; slot.range = range
+      candLights[candCount] = slot
+      candDistSq[candCount] = dSq
+      candCount++
+    }
+
+    for (i in 0 until state.roomLights.size) {
+      val rl = state.roomLights[i]
       var intens = rl.intensity * 0.82f
       if (rl.flicker) {
         val f = sin(timeSec * 14f + rl.phase) * sin(timeSec * 31f + rl.phase * 0.5f)
         if (f > 0.42f) intens *= 0.10f
       }
       val c = Color3.fromHex(rl.colorHex)
-      activeLights.add(DynamicPointLight(rl.x, StationMap.WALL_HEIGHT - 0.62f, rl.z, c.r, c.g, c.b, intens, rl.range * 0.88f))
+      pushLight(rl.x, StationMap.WALL_HEIGHT - 0.62f, rl.z, c.r, c.g, c.b, intens, rl.range * 0.88f)
     }
-    for (bh in state.bulkheads) {
+    for (i in 0 until state.bulkheads.size) {
+      val bh = state.bulkheads[i]
       var intens = bh.intensity * 0.85f
       if (bh.flicker) {
         val f = sin(timeSec * 18f + bh.phase)
         if (f > 0.52f) intens *= 0.14f
       }
       val c = Color3.fromHex(bh.colorHex)
-      activeLights.add(DynamicPointLight(bh.x, bh.y, bh.z, c.r, c.g, c.b, intens, 5.4f))
+      pushLight(bh.x, bh.y, bh.z, c.r, c.g, c.b, intens, 5.4f)
     }
-    for (k in state.keycards) {
+    for (i in 0 until state.keycards.size) {
+      val k = state.keycards[i]
       if (!k.collected) {
         val c = Color3.fromHex(k.colorHex)
-        activeLights.add(DynamicPointLight(k.x, k.y + 0.18f, k.z, c.r, c.g, c.b, 0.72f, 3.4f))
+        pushLight(k.x, k.y + 0.18f, k.z, c.r, c.g, c.b, 0.72f, 3.4f)
       }
     }
-    for (f in state.fuseItems) {
+    for (i in 0 until state.fuseItems.size) {
+      val f = state.fuseItems[i]
       if (!f.collected) {
-        activeLights.add(DynamicPointLight(f.x, 0.85f, f.z, 1f, 0.65f, 0f, 0.85f, 3.6f))
+        pushLight(f.x, 0.85f, f.z, 1f, 0.65f, 0f, 0.85f, 3.6f)
       }
     }
     if (state.serverActive) {
-      for (b in state.alarmBeacons) {
+      for (i in 0 until state.alarmBeacons.size) {
+        val b = state.alarmBeacons[i]
         val pulse = 0.5f + 0.5f * sin(timeSec * 8f)
-        activeLights.add(DynamicPointLight(b.cx, StationMap.WALL_HEIGHT - 0.35f, b.cz, 1f, 0.10f, 0.10f, 3.8f * pulse, 14f))
+        pushLight(b.cx, StationMap.WALL_HEIGHT - 0.35f, b.cz, 1f, 0.10f, 0.10f, 3.8f * pulse, 14f)
       }
     }
-    activeLights.addAll(extra)
-    activeLights.sortBy { l ->
+    for (i in 0 until extra.size) {
+      if (candCount >= candLights.size) break
+      val l = extra[i]
       val dx = l.x - camPos.x
       val dy = l.y - camPos.y
       val dz = l.z - camPos.z
-      dx * dx + dy * dy + dz * dz
+      val dSq = dx * dx + dy * dy + dz * dz
+      val maxReach = cutoffBase + l.range
+      if (dSq <= maxReach * maxReach) {
+        candLights[candCount] = l
+        candDistSq[candCount] = dSq
+        candCount++
+      }
     }
+
+    val keep = candCount.coerceAtMost(maxLights)
+    for (k in 0 until keep) {
+      var bestIdx = k
+      var bestD = candDistSq[k]
+      for (j in k + 1 until candCount) {
+        if (candDistSq[j] < bestD) {
+          bestD = candDistSq[j]
+          bestIdx = j
+        }
+      }
+      if (bestIdx != k) {
+        val tmpL = candLights[k]
+        candLights[k] = candLights[bestIdx]
+        candLights[bestIdx] = tmpL
+        candDistSq[bestIdx] = candDistSq[k]
+        candDistSq[k] = bestD
+      }
+      val l = candLights[k]!!
+      pointPosArr[k * 3] = l.x
+      pointPosArr[k * 3 + 1] = l.y
+      pointPosArr[k * 3 + 2] = l.z
+      pointColArr[k * 3] = l.r * l.intensity * 0.17f
+      pointColArr[k * 3 + 1] = l.g * l.intensity * 0.17f
+      pointColArr[k * 3 + 2] = l.b * l.intensity * 0.17f
+      pointRangeArr[k] = l.range
+    }
+    return keep
   }
 
   fun setMaterial(
@@ -600,31 +807,28 @@ class StationWorldRenderer(
     uvClue: Boolean = false,
     horrorSkin: Float = 0f,
   ) {
-    val p = shader.program
-    if (diffuse != null) {
-      diffuse.bind(0)
-      p.setInt("uHasDiffuse", 1)
-    } else {
-      p.setInt("uHasDiffuse", 0)
-    }
-    if (normal != null) {
-      normal.bind(1)
-      p.setInt("uHasNormal", 1)
-      p.setFloat("uNormalStrength", 1.25f)
-    } else {
-      p.setInt("uHasNormal", 0)
-    }
     val bc = Color3.fromHex(baseColorHex)
     val ec = Color3.fromHex(emissiveHex)
-    p.setVec4("uBaseColor", bc.r, bc.g, bc.b, alpha)
-    p.setVec3("uEmissiveColor", ec.r, ec.g, ec.b)
-    p.setFloat("uEmissiveIntensity", emissiveIntensity)
-    p.setFloat("uMetallic", metallic)
-    p.setFloat("uRoughness", roughness)
-    p.setVec2("uUvRepeat", uvRepeatX, uvRepeatY)
-    p.setInt("uUnlit", if (unlit) 1 else 0)
-    p.setFloat("uUvClue", if (uvClue) 1f else 0f)
-    p.setFloat("uHorrorSkin", horrorSkin)
+    applyMaterialUniforms(
+      diffuse = diffuse,
+      normal = normal,
+      normalStrength = 1.25f,
+      r = bc.r,
+      g = bc.g,
+      b = bc.b,
+      alpha = alpha,
+      emissiveR = ec.r,
+      emissiveG = ec.g,
+      emissiveB = ec.b,
+      emissiveIntensity = emissiveIntensity,
+      metallic = metallic,
+      roughness = roughness,
+      uvRepeatX = uvRepeatX,
+      uvRepeatY = uvRepeatY,
+      unlit = unlit,
+      uvClue = if (uvClue) 1f else 0f,
+      horrorSkin = horrorSkin,
+    )
   }
 
   fun setMaterialLinear(
@@ -644,34 +848,121 @@ class StationWorldRenderer(
     unlit: Boolean = false,
     horrorSkin: Float = 0f,
   ) {
-    val p = shader.program
-    if (diffuse != null) {
-      diffuse.bind(0)
-      p.setInt("uHasDiffuse", 1)
-    } else {
-      p.setInt("uHasDiffuse", 0)
-    }
-    if (normal != null) {
-      normal.bind(1)
-      p.setInt("uHasNormal", 1)
-      p.setFloat("uNormalStrength", 1.15f)
-    } else {
-      p.setInt("uHasNormal", 0)
-    }
-    p.setVec4("uBaseColor", r, g, b, alpha)
+    val er: Float
+    val eg: Float
+    val eb: Float
     if (emissiveR >= 0f && emissiveG >= 0f && emissiveB >= 0f) {
-      p.setVec3("uEmissiveColor", emissiveR, emissiveG, emissiveB)
+      er = emissiveR; eg = emissiveG; eb = emissiveB
     } else {
       val ec = Color3.fromHex(emissiveHex)
-      p.setVec3("uEmissiveColor", ec.r, ec.g, ec.b)
+      er = ec.r; eg = ec.g; eb = ec.b
     }
-    p.setFloat("uEmissiveIntensity", emissiveIntensity)
-    p.setFloat("uMetallic", metallic)
-    p.setFloat("uRoughness", roughness)
-    p.setVec2("uUvRepeat", 1f, 1f)
-    p.setInt("uUnlit", if (unlit) 1 else 0)
-    p.setFloat("uUvClue", 0f)
-    p.setFloat("uHorrorSkin", horrorSkin)
+    applyMaterialUniforms(
+      diffuse = diffuse,
+      normal = normal,
+      normalStrength = 1.15f,
+      r = r,
+      g = g,
+      b = b,
+      alpha = alpha,
+      emissiveR = er,
+      emissiveG = eg,
+      emissiveB = eb,
+      emissiveIntensity = emissiveIntensity,
+      metallic = metallic,
+      roughness = roughness,
+      uvRepeatX = 1f,
+      uvRepeatY = 1f,
+      unlit = unlit,
+      uvClue = 0f,
+      horrorSkin = horrorSkin,
+    )
+  }
+
+  private fun applyMaterialUniforms(
+    diffuse: GlTexture?,
+    normal: GlTexture?,
+    normalStrength: Float,
+    r: Float,
+    g: Float,
+    b: Float,
+    alpha: Float,
+    emissiveR: Float,
+    emissiveG: Float,
+    emissiveB: Float,
+    emissiveIntensity: Float,
+    metallic: Float,
+    roughness: Float,
+    uvRepeatX: Float,
+    uvRepeatY: Float,
+    unlit: Boolean,
+    uvClue: Float,
+    horrorSkin: Float,
+  ) {
+    val p = shader.program
+    val hasDiff = if (diffuse != null) 1 else 0
+    if (diffuse != null && diffuse.id != cachedDiffuseId) {
+      diffuse.bind(0)
+      cachedDiffuseId = diffuse.id
+    }
+    if (hasDiff != cachedHasDiffuse) {
+      p.setInt("uHasDiffuse", hasDiff)
+      cachedHasDiffuse = hasDiff
+    }
+
+    val hasNorm = if (normal != null) 1 else 0
+    if (normal != null) {
+      if (normal.id != cachedNormalId) {
+        normal.bind(1)
+        cachedNormalId = normal.id
+      }
+      if (normalStrength != cachedNormalStrength) {
+        p.setFloat("uNormalStrength", normalStrength)
+        cachedNormalStrength = normalStrength
+      }
+    }
+    if (hasNorm != cachedHasNormal) {
+      p.setInt("uHasNormal", hasNorm)
+      cachedHasNormal = hasNorm
+    }
+
+    if (r != cachedBaseR || g != cachedBaseG || b != cachedBaseB || alpha != cachedBaseA) {
+      p.setVec4("uBaseColor", r, g, b, alpha)
+      cachedBaseR = r; cachedBaseG = g; cachedBaseB = b; cachedBaseA = alpha
+    }
+    if (emissiveR != cachedEmissiveR || emissiveG != cachedEmissiveG || emissiveB != cachedEmissiveB) {
+      p.setVec3("uEmissiveColor", emissiveR, emissiveG, emissiveB)
+      cachedEmissiveR = emissiveR; cachedEmissiveG = emissiveG; cachedEmissiveB = emissiveB
+    }
+    if (emissiveIntensity != cachedEmissiveIntensity) {
+      p.setFloat("uEmissiveIntensity", emissiveIntensity)
+      cachedEmissiveIntensity = emissiveIntensity
+    }
+    if (metallic != cachedMetallic) {
+      p.setFloat("uMetallic", metallic)
+      cachedMetallic = metallic
+    }
+    if (roughness != cachedRoughness) {
+      p.setFloat("uRoughness", roughness)
+      cachedRoughness = roughness
+    }
+    if (uvRepeatX != cachedUvRepeatX || uvRepeatY != cachedUvRepeatY) {
+      p.setVec2("uUvRepeat", uvRepeatX, uvRepeatY)
+      cachedUvRepeatX = uvRepeatX; cachedUvRepeatY = uvRepeatY
+    }
+    val unlitInt = if (unlit) 1 else 0
+    if (unlitInt != cachedUnlit) {
+      p.setInt("uUnlit", unlitInt)
+      cachedUnlit = unlitInt
+    }
+    if (uvClue != cachedUvClue) {
+      p.setFloat("uUvClue", uvClue)
+      cachedUvClue = uvClue
+    }
+    if (horrorSkin != cachedHorrorSkin) {
+      p.setFloat("uHorrorSkin", horrorSkin)
+      cachedHorrorSkin = horrorSkin
+    }
   }
 
   fun drawMesh(mesh: GpuMesh) {
@@ -679,16 +970,38 @@ class StationWorldRenderer(
     mesh.draw()
   }
 
+  fun beginSkinnedNode(bones: FloatArray, boneCount: Int) {
+    cachedSkinned = 1
+    shader.setSkinning(true, bones, boneCount)
+  }
+
+  fun drawSkinnedPrimitiveOnly(mesh: SkinnedGpuMesh) {
+    shader.program.setMat4("uModel", stack.current)
+    mesh.draw()
+  }
+
+  fun endSkinnedNode() {
+    if (cachedSkinned != 0) {
+      cachedSkinned = 0
+      shader.setSkinning(false)
+    }
+  }
+
   fun drawSkinnedMeshStatic(mesh: SkinnedGpuMesh) {
-    shader.setSkinning(false)
+    if (cachedSkinned != 0) {
+      cachedSkinned = 0
+      shader.setSkinning(false)
+    }
     shader.program.setMat4("uModel", stack.current)
     mesh.draw()
   }
 
   fun drawSkinnedMesh(mesh: SkinnedGpuMesh, bones: FloatArray, boneCount: Int) {
     shader.program.setMat4("uModel", stack.current)
+    cachedSkinned = 1
     shader.setSkinning(true, bones, boneCount)
     mesh.draw()
+    cachedSkinned = 0
     shader.setSkinning(false)
   }
 
@@ -699,6 +1012,7 @@ class StationWorldRenderer(
     settings: GraphicsSettings,
   ) {
     val useNormals = settings.preset != GraphicsQualityPreset.PERFORMANCE
+    setCullFace(false)
 
     // 1. Floor & Ceiling (2 draw calls)
     setMaterial(
@@ -723,6 +1037,9 @@ class StationWorldRenderer(
     stack.rotateX(GlMath.HALF_PI)
     drawMesh(floorPlaneMesh)
     stack.pop()
+
+    // Closed world geometry safely uses hardware backface culling
+    setCullFace(true)
 
     // 2. Neighbor-Culled & Batched Riveted Bunker Walls (1 draw call)
     setMaterial(
@@ -753,16 +1070,16 @@ class StationWorldRenderer(
     )
     val liftY = state.airlockProgress * 3.8f
     for (ac in airlockCells) {
-      if (!isVisibleFrom(cam, ac.x, ac.z, 1200f)) continue
+      if (!isVisibleFrom(cam, ac.x, ac.z, 1200f, cullByWalls = true)) continue
       stack.push()
       stack.translate(ac.x, StationMap.WALL_HEIGHT * 0.5f + liftY, ac.z)
       drawMesh(airlockDoorMesh)
       stack.pop()
     }
 
-    // 5. Suspended Troffer Rods & Bulbs (culled by distance/frustum)
+    // 5. Suspended Troffer Rods & Bulbs (culled by distance/frustum/walls)
     state.roomLights.forEachIndexed { idx, cfg ->
-      if (!isVisibleFrom(cam, cfg.x, cfg.z, 950f)) return@forEachIndexed
+      if (!isVisibleFrom(cam, cfg.x, cfg.z, 950f, cullByWalls = true)) return@forEachIndexed
       stack.push()
       stack.translate(cfg.x, StationMap.WALL_HEIGHT, cfg.z)
       stack.rotateY(cfg.rotY)
@@ -789,7 +1106,7 @@ class StationWorldRenderer(
 
     // 6. Wall Bulkhead Domes & Cages + Alarm Beacons (culled)
     for (bh in state.bulkheads) {
-      if (!isVisibleFrom(cam, bh.x, bh.z, 850f)) continue
+      if (!isVisibleFrom(cam, bh.x, bh.z, 850f, cullByWalls = true)) continue
       stack.push()
       stack.translate(bh.x, bh.y, bh.z)
       stack.rotateY(bh.rotY)
@@ -804,7 +1121,7 @@ class StationWorldRenderer(
     }
 
     for (b in state.alarmBeacons) {
-      if (!isVisibleFrom(cam, b.cx, b.cz, 950f)) continue
+      if (!isVisibleFrom(cam, b.cx, b.cz, 950f, cullByWalls = true)) continue
       setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.28f)
       stack.push(); stack.translate(b.cx, StationMap.WALL_HEIGHT - 0.06f, b.cz); drawMesh(beaconHousingMesh); stack.pop()
 
@@ -813,9 +1130,10 @@ class StationWorldRenderer(
       stack.push(); stack.translate(b.cx, StationMap.WALL_HEIGHT - 0.16f, b.cz); drawMesh(beaconDomeMesh); stack.pop()
     }
 
-    // 7. Room Signage Plaques
+    // 7. Room Signage Plaques (single-sided quad)
+    setCullFace(false)
     state.roomSigns.forEachIndexed { idx, s ->
-      if (!isVisibleFrom(cam, s.x, s.z, 750f)) return@forEachIndexed
+      if (!isVisibleFrom(cam, s.x, s.z, 750f, cullByWalls = true)) return@forEachIndexed
       setMaterial(diffuse = signTextures.getOrNull(idx), unlit = false, emissiveHex = s.accentHex, emissiveIntensity = 0.25f)
       stack.push()
       stack.translate(s.x, 3.45f, s.z)
@@ -825,14 +1143,15 @@ class StationWorldRenderer(
     }
 
     // 8. Room Dynamic / Detail Props (CRTs, Beds, Autopsy, Bio Specimen, Rack LEDs, Terminal, Generator Turbine, Fuse Slots)
-    if (isVisibleFrom(cam, state.secDeskPos.x, state.secDeskPos.z, 750f)) {
+    setCullFace(true)
+    if (isVisibleFrom(cam, state.secDeskPos.x, state.secDeskPos.z, 750f, cullByWalls = true)) {
       setMaterial(baseColorHex = 0x121a1e, emissiveHex = 0x19994a, emissiveIntensity = 0.72f)
       stack.push(); stack.translate(state.secDeskPos.x - 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
       stack.push(); stack.translate(state.secDeskPos.x + 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
     }
 
     for (bp in state.hospitalBedPositions) {
-      if (!isVisibleFrom(cam, bp.x, bp.z, 700f)) continue
+      if (!isVisibleFrom(cam, bp.x, bp.z, 700f, cullByWalls = true)) continue
       stack.push()
       stack.translate(bp.x, 0f, bp.z)
       stack.rotateY(0.2f)
@@ -843,12 +1162,12 @@ class StationWorldRenderer(
       stack.pop()
     }
 
-    if (isVisibleFrom(cam, state.morgTablePos.x, state.morgTablePos.z, 700f)) {
+    if (isVisibleFrom(cam, state.morgTablePos.x, state.morgTablePos.z, 700f, cullByWalls = true)) {
       setMaterial(baseColorHex = 0x4b5963, metallic = 0.85f, roughness = 0.26f)
       stack.push(); stack.translate(state.morgTablePos.x, 0.45f, state.morgTablePos.z); drawMesh(autopsyMesh); stack.pop()
     }
 
-    if (isVisibleFrom(cam, state.bioTankPos.x, state.bioTankPos.z, 700f)) {
+    if (isVisibleFrom(cam, state.bioTankPos.x, state.bioTankPos.z, 700f, cullByWalls = true)) {
       setMaterial(baseColorHex = 0x0b1d14, roughness = 0.65f)
       stack.push()
       stack.translate(state.bioTankPos.x - 0.65f, 1.5f + sin(timeSec * 1.4f) * 0.08f, state.bioTankPos.z)
@@ -857,21 +1176,23 @@ class StationWorldRenderer(
     }
 
     state.serverRackPositions.forEachIndexed { idx, rp ->
-      if (!isVisibleFrom(cam, rp.x, rp.z, 700f)) return@forEachIndexed
+      if (!isVisibleFrom(cam, rp.x, rp.z, 700f, cullByWalls = true)) return@forEachIndexed
       val ledHex = if (idx == 0 || state.serverActive) 0x2de074 else 0xc62828
       setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 0.95f, unlit = true)
       stack.push(); stack.translate(rp.x, 1.95f, rp.z + 0.44f); drawMesh(rackLedMesh); stack.pop()
     }
 
-    if (isVisibleFrom(cam, state.serverTerminalPos.x, state.serverTerminalPos.z, 800f)) {
+    if (isVisibleFrom(cam, state.serverTerminalPos.x, state.serverTerminalPos.z, 800f, cullByWalls = true)) {
       setMaterial(baseColorHex = 0x202b34, metallic = 0.82f, roughness = 0.28f)
       stack.push(); stack.translate(state.serverTerminalPos.x, 0.625f, state.serverTerminalPos.z); drawMesh(termConsoleMesh); stack.pop()
       val termTex = if (state.serverActive) texPack.termActiveTex else texPack.termIdleTex
+      setCullFace(false)
       setMaterial(diffuse = termTex, unlit = true)
       stack.push(); stack.translate(state.serverTerminalPos.x, 1.56f, state.serverTerminalPos.z + 0.16f); drawMesh(termScreenMesh); stack.pop()
+      setCullFace(true)
     }
 
-    if (isVisibleFrom(cam, state.genTurbinePos.x, state.genTurbinePos.z, 850f)) {
+    if (isVisibleFrom(cam, state.genTurbinePos.x, state.genTurbinePos.z, 850f, cullByWalls = true)) {
       val spinAngle = timeSec * (0.4f + state.fusesInstalled * 1.6f)
       setMaterial(baseColorHex = 0x4b5963, metallic = 0.85f, roughness = 0.26f)
       stack.push()
@@ -882,7 +1203,7 @@ class StationWorldRenderer(
       stack.pop()
     }
 
-    if (isVisibleFrom(cam, state.panelPos.x, state.panelPos.z, 800f)) {
+    if (isVisibleFrom(cam, state.panelPos.x, state.panelPos.z, 800f, cullByWalls = true)) {
       for (i in 0 until 3) {
         val installed = i < state.fusesInstalled
         val col = if (installed) 0x2de074 else 0xc62828
@@ -896,7 +1217,7 @@ class StationWorldRenderer(
 
     // 9. Hinged Double-Leaf Armored Security Doors (leaves + status LEDs; frames batched)
     state.doors.forEachIndexed { idx, d ->
-      if (!isVisibleFrom(cam, d.x, d.z, 900f)) return@forEachIndexed
+      if (!isVisibleFrom(cam, d.x, d.z, 900f, cullByWalls = true)) return@forEachIndexed
       stack.push()
       stack.translate(d.x, 0f, d.z)
       stack.rotateY(d.rotY)
@@ -937,7 +1258,7 @@ class StationWorldRenderer(
 
     // 10. Interactive Locker Doors (shells batched)
     for (lk in state.lockers) {
-      if (!isVisibleFrom(cam, lk.x, lk.z, 680f)) continue
+      if (!isVisibleFrom(cam, lk.x, lk.z, 680f, cullByWalls = true)) continue
       stack.push()
       stack.translate(lk.x, 0f, lk.z)
       stack.rotateY(lk.yaw)
@@ -953,7 +1274,7 @@ class StationWorldRenderer(
 
     // 11. Collectibles (Lore Boxes, Fuses, Clue Notes, Keycards, Supplies — subtle eerie glints)
     for (lore in state.loreItems) {
-      if (lore.collected || !isVisibleFrom(cam, lore.x, lore.z, 520f)) continue
+      if (lore.collected || !isVisibleFrom(cam, lore.x, lore.z, 520f, cullByWalls = true)) continue
       setMaterial(baseColorHex = 0x168092, emissiveHex = 0x0b5260, emissiveIntensity = 0.45f, metallic = 0.55f, roughness = 0.3f)
       stack.push()
       stack.translate(lore.x, 0.96f + sin(timeSec * 2.2f) * 0.04f, lore.z)
@@ -963,7 +1284,7 @@ class StationWorldRenderer(
     }
 
     for (fuse in state.fuseItems) {
-      if (fuse.collected || !isVisibleFrom(cam, fuse.x, fuse.z, 520f)) continue
+      if (fuse.collected || !isVisibleFrom(cam, fuse.x, fuse.z, 520f, cullByWalls = true)) continue
       setMaterial(baseColorHex = 0xc68214, emissiveHex = 0x8c5206, emissiveIntensity = 0.50f, metallic = 0.65f, roughness = 0.25f)
       stack.push()
       stack.translate(fuse.x, 0.72f + sin(timeSec * 2.6f) * 0.05f, fuse.z)
@@ -973,8 +1294,9 @@ class StationWorldRenderer(
       stack.pop()
     }
 
+    setCullFace(false)
     state.clueItems.forEachIndexed { idx, c ->
-      if (c.discovered || !isVisibleFrom(cam, c.x, c.z, 480f)) return@forEachIndexed
+      if (c.discovered || !isVisibleFrom(cam, c.x, c.z, 480f, cullByWalls = true)) return@forEachIndexed
       setMaterial(diffuse = clueTextures.getOrNull(idx), emissiveHex = 0x3b321f, emissiveIntensity = 0.35f)
       stack.push()
       stack.translate(c.x, 1.35f, c.z)
@@ -983,8 +1305,9 @@ class StationWorldRenderer(
       stack.pop()
     }
 
+    setCullFace(true)
     state.keycards.forEachIndexed { idx, k ->
-      if (k.collected || !isVisibleFrom(cam, k.x, k.z, 480f)) return@forEachIndexed
+      if (k.collected || !isVisibleFrom(cam, k.x, k.z, 480f, cullByWalls = true)) return@forEachIndexed
       setMaterial(diffuse = keycardTextures.getOrNull(idx), emissiveHex = k.colorHex, emissiveIntensity = 0.38f, metallic = 0.45f, roughness = 0.25f)
       stack.push()
       stack.translate(k.x, k.y + sin(timeSec * 2.8f + idx) * 0.04f, k.z)
@@ -994,7 +1317,7 @@ class StationWorldRenderer(
     }
 
     for (s in state.supplyItems) {
-      if (s.collected || !isVisibleFrom(cam, s.x, s.z, 480f)) continue
+      if (s.collected || !isVisibleFrom(cam, s.x, s.z, 480f, cullByWalls = true)) continue
       val (col, emi, mesh) = when (s.type) {
         SupplyType.BATTERY -> Triple(0x28995a, 0x165e34, supplyBattMesh)
         SupplyType.MEDKIT -> Triple(0xb22d2d, 0x6e1414, supplyMedMesh)
@@ -1009,6 +1332,7 @@ class StationWorldRenderer(
       drawMesh(mesh)
       stack.pop()
     }
+    setCullFace(false)
   }
 
   private fun drawTransparentWorld(
@@ -1017,10 +1341,11 @@ class StationWorldRenderer(
     texPack: BunkerTexturePack,
     settings: GraphicsSettings,
   ) {
+    setCullFace(false)
     // Blood Floor Stains
     setMaterial(diffuse = texPack.stainTex, alpha = 0.88f, unlit = false)
     for ((pos, rotZ) in state.stainPositions) {
-      if (!isVisibleFrom(cam, pos.x, pos.z, 620f)) continue
+      if (!isVisibleFrom(cam, pos.x, pos.z, 620f, cullByWalls = true)) continue
       stack.push()
       stack.translate(pos.x, 0.015f, pos.z)
       stack.rotateX(-GlMath.HALF_PI)
@@ -1037,7 +1362,7 @@ class StationWorldRenderer(
       roughness = 0.08f,
     )
     for (p in state.puddleZones) {
-      if (!isVisibleFrom(cam, p.x, p.z, 680f)) continue
+      if (!isVisibleFrom(cam, p.x, p.z, 680f, cullByWalls = true)) continue
       stack.push()
       stack.translate(p.x, 0.01f, p.z)
       stack.rotateX(-GlMath.HALF_PI)
@@ -1048,7 +1373,7 @@ class StationWorldRenderer(
     }
 
     // Bio-containment green tank cylinder
-    if (isVisibleFrom(cam, state.bioTankPos.x, state.bioTankPos.z, 720f)) {
+    if (isVisibleFrom(cam, state.bioTankPos.x, state.bioTankPos.z, 720f, cullByWalls = true)) {
       setMaterial(
         baseColorHex = 0x1e8449,
         alpha = 0.52f,
@@ -1064,7 +1389,7 @@ class StationWorldRenderer(
 
     // Wall Blood Graffiti & UV Clues
     state.wallDecals.forEachIndexed { idx, dc ->
-      if (!isVisibleFrom(cam, dc.x, dc.z, 620f)) return@forEachIndexed
+      if (!isVisibleFrom(cam, dc.x, dc.z, 620f, cullByWalls = true)) return@forEachIndexed
       setMaterial(
         diffuse = decalTextures.getOrNull(idx),
         alpha = if (dc.isUv) 0.95f else 0.88f,
@@ -1083,7 +1408,7 @@ class StationWorldRenderer(
 
     if (settings.volumetricBeamEnabled) {
       state.roomLights.forEachIndexed { idx, rl ->
-        if (!isVisibleFrom(cam, rl.x, rl.z, 720f)) return@forEachIndexed
+        if (!isVisibleFrom(cam, rl.x, rl.z, 720f, cullByWalls = true)) return@forEachIndexed
         if (idx % 2 == 0 || !rl.flicker) {
           setMaterial(baseColorHex = rl.colorHex, alpha = 0.028f, unlit = true)
           stack.push()

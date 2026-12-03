@@ -284,7 +284,7 @@ private fun GraphicsSettingsBody(
               color = if (performanceMode) PhosphorGreen else BioAmber,
             )
             Text(
-              text = "60 FPS akıcılık için 0.55x çözünürlük, yığılmış geometri ve düşük RAM koruması uygular.",
+              text = "60 FPS akıcılık için 0.50x çözünürlük, hafif gölgelendirici ve düşük RAM koruması uygular.",
               style = MaterialTheme.typography.bodySmall,
               color = TelemetryMuted,
             )

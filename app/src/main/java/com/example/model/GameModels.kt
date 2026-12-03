@@ -78,6 +78,8 @@ sealed interface ScreenState {
   ) : ScreenState
 
   data class Result(val result: GameResultData) : ScreenState
+
+  data object Trailer : ScreenState
 }
 
 data class SavedRunSummary(
@@ -92,10 +94,10 @@ enum class GraphicsQualityPreset(
   val label: String,
   val subtitle: String,
 ) {
-  PERFORMANCE("PERFORMANS", "60 FPS • 0.55x Ölçek • Yığılmış Geometri • Çökme Önleyici"),
-  LOW("DÜŞÜK", "Akıcı Performans • 0.75x Ölçek • Hafif Gölge"),
-  MEDIUM("ORTA", "Dengeli • Doğal Çözünürlük • Standart Efektler"),
-  HIGH("YÜKSEK", "FHD+ Keskinlik • 2K Gölge • HDR Bloom"),
+  PERFORMANCE("PERFORMANS", "60 FPS • 0.50x Ölçek • Hafif Gölgelendirici • Çökme Önleyici"),
+  LOW("DÜŞÜK", "Akıcı Performans • 0.72x Ölçek • Hafif Efekt"),
+  MEDIUM("ORTA", "Dengeli • Optimize Çözünürlük • Standart Efektler"),
+  HIGH("YÜKSEK", "FHD+ Keskinlik • Tam Aydınlatma • HDR Bloom"),
   ULTRA("ULTRA", "Üst Düzey PBR • 2048px Gölge • Tam Yansıma"),
   EXTREME_4K("4K SİNEMATİK", "Abartılı Kalite • 4K Süper Örnekleme • 4096px Gölge"),
   CUSTOM("ÖZEL", "Kullanıcı Tarafından Özelleştirilmiş Profil");
@@ -122,7 +124,7 @@ enum class AudioQualityMode(
 
 data class GraphicsSettings(
   val preset: GraphicsQualityPreset = GraphicsQualityPreset.MEDIUM,
-  val resolutionScale: Float = 1.0f,
+  val resolutionScale: Float = 0.90f,
   val shadowResolution: Int = 1024,
   val anisotropy: Int = 4,
   val bloomEnabled: Boolean = true,
@@ -140,7 +142,7 @@ data class GraphicsSettings(
         GraphicsQualityPreset.PERFORMANCE ->
           GraphicsSettings(
             preset = preset,
-            resolutionScale = 0.55f,
+            resolutionScale = 0.50f,
             shadowResolution = 0,
             anisotropy = 1,
             bloomEnabled = false,
@@ -148,14 +150,14 @@ data class GraphicsSettings(
             reflectionsEnabled = false,
             sharpenAndChromaticEnabled = false,
             filmGrainEnabled = false,
-            exposure = 1.24f,
+            exposure = 1.26f,
             maxFps = 60,
             showFpsCounter = showFps,
           )
         GraphicsQualityPreset.LOW ->
           GraphicsSettings(
             preset = preset,
-            resolutionScale = 0.75f,
+            resolutionScale = 0.72f,
             shadowResolution = 512,
             anisotropy = 2,
             bloomEnabled = false,
@@ -170,14 +172,14 @@ data class GraphicsSettings(
         GraphicsQualityPreset.MEDIUM ->
           GraphicsSettings(
             preset = preset,
-            resolutionScale = 1.0f,
+            resolutionScale = 0.90f,
             shadowResolution = 1024,
             anisotropy = 4,
             bloomEnabled = true,
             volumetricBeamEnabled = true,
             reflectionsEnabled = true,
             sharpenAndChromaticEnabled = false,
-            filmGrainEnabled = true,
+            filmGrainEnabled = false,
             exposure = 1.28f,
             maxFps = 60,
             showFpsCounter = showFps,
@@ -185,9 +187,9 @@ data class GraphicsSettings(
         GraphicsQualityPreset.HIGH ->
           GraphicsSettings(
             preset = preset,
-            resolutionScale = 1.25f,
+            resolutionScale = 1.0f,
             shadowResolution = 2048,
-            anisotropy = 8,
+            anisotropy = 4,
             bloomEnabled = true,
             volumetricBeamEnabled = true,
             reflectionsEnabled = true,
@@ -200,9 +202,9 @@ data class GraphicsSettings(
         GraphicsQualityPreset.ULTRA ->
           GraphicsSettings(
             preset = preset,
-            resolutionScale = 1.50f,
+            resolutionScale = 1.25f,
             shadowResolution = 2048,
-            anisotropy = 16,
+            anisotropy = 8,
             bloomEnabled = true,
             volumetricBeamEnabled = true,
             reflectionsEnabled = true,
@@ -215,7 +217,7 @@ data class GraphicsSettings(
         GraphicsQualityPreset.EXTREME_4K ->
           GraphicsSettings(
             preset = preset,
-            resolutionScale = 2.50f,
+            resolutionScale = 2.0f,
             shadowResolution = 4096,
             anisotropy = 16,
             bloomEnabled = true,

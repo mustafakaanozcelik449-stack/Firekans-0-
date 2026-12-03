@@ -591,6 +591,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     _screenState.value = ScreenState.Lobby
   }
 
+  fun openTrailerStudio() {
+    _activeEngine.value?.dispose()
+    _activeEngine.value = null
+    _engineError.value = null
+    _screenState.value = ScreenState.Trailer
+  }
+
+  fun closeTrailerStudio() {
+    _screenState.value = ScreenState.Lobby
+  }
+
   fun replayLastMode(mode: GameMode) {
     when (mode) {
       GameMode.OFFLINE -> startOfflineSolo()

@@ -67,6 +67,12 @@ data class AlarmBeaconSpec(
   val cz: Float,
 )
 
+data class CeilingVentSpec(
+  val x: Float,
+  val z: Float,
+  val rotY: Float = 0f,
+)
+
 data class RoomSignSpec(
   val x: Float,
   val z: Float,
@@ -238,6 +244,7 @@ class StationWorldState(val seed: Int) {
   val roomLights: List<RoomLightSpec>
   val bulkheads: List<BulkheadSpec>
   val alarmBeacons: List<AlarmBeaconSpec>
+  val ceilingVents: List<CeilingVentSpec>
   val roomSigns: List<RoomSignSpec>
   val doors: List<DoorEntity>
   val lockers: List<LockerEntity>
@@ -256,6 +263,7 @@ class StationWorldState(val seed: Int) {
   val stalkerWaypoints: List<WorldXZ>
   val crawlerWaypoints: List<WorldXZ>
   val enforcerWaypoints: List<WorldXZ>
+  val ceilingWaypoints: List<WorldXZ>
 
   var airlockOpen: Boolean = false
   var airlockProgress: Float = 0f
@@ -336,6 +344,22 @@ class StationWorldState(val seed: Int) {
       StationMap.gridToWorld(10.5f, 8.5f),
       StationMap.gridToWorld(10.5f, 17f),
     ).map { AlarmBeaconSpec(it.x, it.z) }
+
+    ceilingVents = listOf(
+      Triple(6.5f, 3.5f, 0f),
+      Triple(12.5f, 3.5f, GlMath.HALF_PI),
+      Triple(5.5f, 8.5f, 0f),
+      Triple(10.5f, 8.5f, 0f),
+      Triple(15.5f, 8.5f, 0f),
+      Triple(4.0f, 13.0f, GlMath.HALF_PI),
+      Triple(10.5f, 13.0f, 0f),
+      Triple(17.5f, 13.0f, GlMath.HALF_PI),
+      Triple(7.5f, 17.0f, 0f),
+      Triple(14.5f, 17.0f, 0f),
+    ).map { (gx, gz, rot) ->
+      val p = StationMap.gridToWorld(gx, gz)
+      CeilingVentSpec(p.x, p.z, rot)
+    }
 
     roomSigns = listOf(
       RoomSignSpec(StationMap.gridToWorld(9f, 3.5f).x, StationMap.gridToWorld(9f, 3.5f).z, -GlMath.HALF_PI, "KARANTİNA KOĞUŞU", 0x39ff88),
@@ -681,6 +705,17 @@ class StationWorldState(val seed: Int) {
       StationMap.gridToWorld(10.5f, 17f),
       StationMap.gridToWorld(17f, 17f),
     )
+
+    ceilingWaypoints = listOf(
+      StationMap.gridToWorld(10.5f, 8.5f),
+      StationMap.gridToWorld(15.5f, 8.5f),
+      StationMap.gridToWorld(12.5f, 3.5f),
+      StationMap.gridToWorld(10.5f, 13.0f),
+      StationMap.gridToWorld(14.5f, 17.0f),
+      StationMap.gridToWorld(7.5f, 17.0f),
+      StationMap.gridToWorld(4.0f, 13.0f),
+      StationMap.gridToWorld(5.5f, 8.5f),
+    )
   }
 }
 
@@ -716,6 +751,26 @@ object StationMap {
     intArrayOf(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
   )
 
+  private const val GRID_COUNT = GRID_ROWS * GRID_COLS
+
+  private class BfsScratch {
+    val visitedStamp = IntArray(GRID_COUNT)
+    val lockedStamp = IntArray(GRID_COUNT)
+    val parentIdx = IntArray(GRID_COUNT)
+    val queue = IntArray(GRID_COUNT)
+    var epoch = 1
+  }
+
+  private val bfsScratchLocal = ThreadLocal.withInitial { BfsScratch() }
+
+  fun worldToGridX(x: Float): Int = (x / CELL_SIZE + GRID_CENTER_X).roundToInt()
+
+  fun worldToGridZ(z: Float): Int = (z / CELL_SIZE + GRID_CENTER_Z).roundToInt()
+
+  fun gridToWorldX(gx: Int): Float = (gx - GRID_CENTER_X) * CELL_SIZE
+
+  fun gridToWorldZ(gz: Int): Float = (gz - GRID_CENTER_Z) * CELL_SIZE
+
   fun gridToWorld(gx: Float, gz: Float): WorldXZ =
     WorldXZ((gx - GRID_CENTER_X) * CELL_SIZE, (gz - GRID_CENTER_Z) * CELL_SIZE)
 
@@ -723,7 +778,7 @@ object StationMap {
     WorldXZ((gx - GRID_CENTER_X) * CELL_SIZE, (gz - GRID_CENTER_Z) * CELL_SIZE)
 
   fun worldToGrid(x: Float, z: Float): GridCell =
-    GridCell((x / CELL_SIZE + GRID_CENTER_X).roundToInt(), (z / CELL_SIZE + GRID_CENTER_Z).roundToInt())
+    GridCell(worldToGridX(x), worldToGridZ(z))
 
   fun getRoomNameAt(gx: Int, gz: Int): String = when {
     gx in 1..8 && gz in 1..6 -> "Ana Karantina Holü"
@@ -739,15 +794,15 @@ object StationMap {
 
   fun getFloorSurfaceAt(x: Float, z: Float, puddleZones: List<PuddleZone>? = null): FloorSurface {
     if (puddleZones != null) {
-      for (p in puddleZones) {
+      for (i in 0 until puddleZones.size) {
+        val p = puddleZones[i]
         val dx = x - p.x
         val dz = z - p.z
         if (dx * dx + dz * dz <= p.radiusSq) return FloorSurface.PUDDLE
       }
     }
-    val cell = worldToGrid(x, z)
-    val gx = cell.gx
-    val gz = cell.gz
+    val gx = worldToGridX(x)
+    val gz = worldToGridZ(z)
     if ((gx in 8..13 && gz in 11..15) || (gx in 15..20 && gz in 11..15) || gz >= 18) {
       return FloorSurface.METAL
     }
@@ -763,6 +818,11 @@ object StationMap {
     if (cell == 1) return true
     if (cell == 3 && !airlockOpen) return true
     return false
+  }
+
+  fun isStaticWallCell(gx: Int, gz: Int): Boolean {
+    if (gz < 0 || gz >= GRID_ROWS || gx < 0 || gx >= GRID_COLS) return true
+    return STATION_GRID[gz][gx] == 1
   }
 
   fun isSafeZoneCell(gx: Int, gz: Int): Boolean {
@@ -802,15 +862,17 @@ object StationMap {
     for (gz in minGz..maxGz) {
       for (gx in minGx..maxGx) {
         if (!isWallCell(gx, gz, airlockOpen)) continue
-        val c = gridToWorld(gx, gz)
-        if (testBoxCollision(x, z, radius, c.x - half, c.x + half, c.z - half, c.z + half)) {
+        val cx = gridToWorldX(gx)
+        val cz = gridToWorldZ(gz)
+        if (testBoxCollision(x, z, radius, cx - half, cx + half, cz - half, cz + half)) {
           return true
         }
       }
     }
 
     if (doors != null) {
-      for (d in doors) {
+      for (i in 0 until doors.size) {
+        val d = doors[i]
         val dx = x - d.x
         val dz = z - d.z
         if (dx * dx + dz * dz > 11.5f) continue
@@ -828,6 +890,43 @@ object StationMap {
     return false
   }
 
+  /** Zero-allocation fast ray walk checking static concrete walls (STATION_GRID == 1), trimming endpoints by [endPad] to avoid false hits on wall-mounted props. */
+  fun hasFastWallLos(x1: Float, z1: Float, x2: Float, z2: Float, startPad: Float = 0.55f, endPad: Float = 0.85f): Boolean {
+    val dx = x2 - x1
+    val dz = z2 - z1
+    val dist = hypot(dx, dz)
+    if (dist <= startPad + endPad + 0.4f) return true
+    val invDist = 1f / dist
+    val stepSize = 0.72f
+    var s = startPad
+    val limit = dist - endPad
+    while (s < limit) {
+      val sx = x1 + dx * (s * invDist)
+      val sz = z1 + dz * (s * invDist)
+      if (isStaticWallCell(worldToGridX(sx), worldToGridZ(sz))) return false
+      s += stepSize
+    }
+    return true
+  }
+
+  /**
+   * Pop-free multi-ray wall occlusion test: only returns true when an object > 5.5m away is
+   * separated from the camera by solid station walls across center and ±0.75m lateral rays.
+   */
+  fun isOccludedByWalls(camX: Float, camZ: Float, wx: Float, wz: Float): Boolean {
+    val dx = wx - camX
+    val dz = wz - camZ
+    val dSq = dx * dx + dz * dz
+    if (dSq < 30.25f) return false
+    if (hasFastWallLos(camX, camZ, wx, wz)) return false
+    val invLen = 1f / kotlin.math.sqrt(dSq)
+    val px = -dz * invLen * 0.75f
+    val pz = dx * invLen * 0.75f
+    if (hasFastWallLos(camX, camZ, wx + px, wz + pz)) return false
+    if (hasFastWallLos(camX, camZ, wx - px, wz - pz)) return false
+    return true
+  }
+
   fun hasLineOfSight(
     x1: Float,
     z1: Float,
@@ -837,14 +936,16 @@ object StationMap {
   ): Boolean {
     val dist = hypot(x2 - x1, z2 - z1)
     val steps = kotlin.math.max(2, ceil(dist / 0.45f).toInt())
+    val stepDx = x2 - x1
+    val stepDz = z2 - z1
     for (i in 1 until steps) {
       val t = i.toFloat() / steps
-      val x = x1 + (x2 - x1) * t
-      val z = z1 + (z2 - z1) * t
-      val cell = worldToGrid(x, z)
-      if (isWallCell(cell.gx, cell.gz, false)) return false
+      val x = x1 + stepDx * t
+      val z = z1 + stepDz * t
+      if (isWallCell(worldToGridX(x), worldToGridZ(z), false)) return false
       if (doors != null) {
-        for (d in doors) {
+        for (di in 0 until doors.size) {
+          val d = doors[di]
           val dx = x - d.x
           val dz = z - d.z
           if (dx * dx + dz * dz > 10.5f) continue
@@ -862,6 +963,91 @@ object StationMap {
     return true
   }
 
+  private val BFS_DX = intArrayOf(1, -1, 0, 0)
+  private val BFS_DZ = intArrayOf(0, 0, 1, -1)
+
+  /**
+   * Zero-allocation BFS returning the packed grid coordinate `(nextGz * GRID_COLS + nextGx)` or `-1` if unreachable.
+   */
+  fun findNextStepBfsPacked(
+    startGx: Int,
+    startGz: Int,
+    targetGx: Int,
+    targetGz: Int,
+    doors: List<DoorEntity>? = null,
+  ): Int {
+    if (startGx !in 0 until GRID_COLS || startGz !in 0 until GRID_ROWS) return -1
+    if (targetGx !in 0 until GRID_COLS || targetGz !in 0 until GRID_ROWS) return -1
+    val startIdx = startGz * GRID_COLS + startGx
+    val targetIdx = targetGz * GRID_COLS + targetGx
+    if (startIdx == targetIdx) return targetIdx
+
+    val s = bfsScratchLocal.get()!!
+    var stamp = s.epoch + 1
+    if (stamp >= Int.MAX_VALUE - 4) {
+      s.visitedStamp.fill(0)
+      s.lockedStamp.fill(0)
+      stamp = 1
+    }
+    s.epoch = stamp
+
+    val visited = s.visitedStamp
+    val locked = s.lockedStamp
+    val parent = s.parentIdx
+    val queue = s.queue
+
+    if (doors != null) {
+      for (di in 0 until doors.size) {
+        val d = doors[di]
+        if (!d.unlocked) {
+          val cells = d.gridCells
+          for (ci in 0 until cells.size) {
+            val gc = cells[ci]
+            if (gc.gz in 0 until GRID_ROWS && gc.gx in 0 until GRID_COLS) {
+              locked[gc.gz * GRID_COLS + gc.gx] = stamp
+            }
+          }
+        }
+      }
+    }
+
+    var head = 0
+    var tail = 0
+    queue[tail++] = startIdx
+    visited[startIdx] = stamp
+    parent[startIdx] = -1
+    var found = false
+
+    while (head < tail) {
+      val curIdx = queue[head++]
+      if (curIdx == targetIdx) {
+        found = true
+        break
+      }
+      val cx = curIdx % GRID_COLS
+      val cz = curIdx / GRID_COLS
+      for (dir in 0 until 4) {
+        val nx = cx + BFS_DX[dir]
+        val nz = cz + BFS_DZ[dir]
+        if (nx !in 0 until GRID_COLS || nz !in 0 until GRID_ROWS) continue
+        val nIdx = nz * GRID_COLS + nx
+        if (visited[nIdx] == stamp || isWallCell(nx, nz, false)) continue
+        if (nIdx != targetIdx && locked[nIdx] == stamp) continue
+        visited[nIdx] = stamp
+        parent[nIdx] = curIdx
+        queue[tail++] = nIdx
+      }
+    }
+
+    if (!found) return -1
+    var stepIdx = targetIdx
+    while (true) {
+      val pIdx = parent[stepIdx]
+      if (pIdx < 0 || pIdx == startIdx) return stepIdx
+      stepIdx = pIdx
+    }
+  }
+
   fun findNextStepBFS(
     startGx: Int,
     startGz: Int,
@@ -869,58 +1055,7 @@ object StationMap {
     targetGz: Int,
     doors: List<DoorEntity>? = null,
   ): GridCell? {
-    if (startGx !in 0 until GRID_COLS || startGz !in 0 until GRID_ROWS) return null
-    if (targetGx !in 0 until GRID_COLS || targetGz !in 0 until GRID_ROWS) return null
-    if (startGx == targetGx && startGz == targetGz) return GridCell(targetGx, targetGz)
-
-    val visited = Array(GRID_ROWS) { BooleanArray(GRID_COLS) }
-    val parent = Array(GRID_ROWS) { Array<GridCell?>(GRID_COLS) { null } }
-    val locked = Array(GRID_ROWS) { BooleanArray(GRID_COLS) }
-
-    if (doors != null) {
-      for (d in doors) {
-        if (!d.unlocked) {
-          for (gc in d.gridCells) {
-            if (gc.gz in 0 until GRID_ROWS && gc.gx in 0 until GRID_COLS) {
-              locked[gc.gz][gc.gx] = true
-            }
-          }
-        }
-      }
-    }
-
-    val queue = ArrayDeque<GridCell>(64)
-    queue.addLast(GridCell(startGx, startGz))
-    visited[startGz][startGx] = true
-
-    val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-    var found = false
-
-    while (queue.isNotEmpty()) {
-      val cur = queue.removeFirst()
-      if (cur.gx == targetGx && cur.gz == targetGz) {
-        found = true
-        break
-      }
-      for ((dx, dz) in dirs) {
-        val nx = cur.gx + dx
-        val nz = cur.gz + dz
-        if (nx !in 0 until GRID_COLS || nz !in 0 until GRID_ROWS) continue
-        if (visited[nz][nx] || isWallCell(nx, nz, false)) continue
-        if (!(nx == targetGx && nz == targetGz) && locked[nz][nx]) continue
-        visited[nz][nx] = true
-        parent[nz][nx] = cur
-        queue.addLast(GridCell(nx, nz))
-      }
-    }
-
-    if (!found) return null
-    var step = GridCell(targetGx, targetGz)
-    while (true) {
-      val p = parent[step.gz][step.gx] ?: break
-      if (p.gx == startGx && p.gz == startGz) return step
-      step = p
-    }
-    return step
+    val packed = findNextStepBfsPacked(startGx, startGz, targetGx, targetGz, doors)
+    return if (packed < 0) null else GridCell(packed % GRID_COLS, packed / GRID_COLS)
   }
 }

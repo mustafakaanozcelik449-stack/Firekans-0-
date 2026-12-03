@@ -95,6 +95,7 @@ data class GlbMaterial(
   val emissiveB: Float,
   val diffuse: GlTexture?,
   val normal: GlTexture?,
+  val doubleSided: Boolean = false,
 )
 
 data class GlbMatOverride(
@@ -226,6 +227,16 @@ class GlbAnimator(private val asset: GlbModelAsset) {
   private val boneBuf = FloatArray(BunkerWorldShader.MAX_BONES * 16)
   private val tmpQ = FloatArray(4)
 
+  private var hasCachedPose = false
+  private var lastClip: GlbAnimClip? = null
+  private var lastTime: Float = Float.NaN
+  private var lastLoop: Boolean = true
+  private var lastPrevClip: GlbAnimClip? = null
+  private var lastPrevTime: Float = Float.NaN
+  private var lastPrevLoop: Boolean = true
+  private var lastBlendAlpha: Float = Float.NaN
+  private var lastHadOverlay: Boolean = false
+
   private fun sampleClipInto(
     clip: GlbAnimClip?,
     timeSec: Float,
@@ -277,6 +288,14 @@ class GlbAnimator(private val asset: GlbModelAsset) {
     blendAlpha: Float = 1f,
     jointOverlay: ((nodeName: String, rotQuat: FloatArray, rotOff: Int, transVec: FloatArray, transOff: Int) -> Unit)? = null,
   ) {
+    val hasOverlay = jointOverlay != null
+    if (hasCachedPose && !hasOverlay && !lastHadOverlay &&
+      clip === lastClip && timeSec == lastTime && loop == lastLoop &&
+      prevClip === lastPrevClip && prevTimeSec == lastPrevTime && prevLoop == lastPrevLoop &&
+      blendAlpha == lastBlendAlpha
+    ) {
+      return
+    }
     sampleClipInto(clip, timeSec, loop, localT, localR, localS)
 
     val w = blendAlpha.coerceIn(0f, 1f)
@@ -323,6 +342,15 @@ class GlbAnimator(private val asset: GlbModelAsset) {
         System.arraycopy(localMat, 0, worldMats, ni * 16, 16)
       }
     }
+    hasCachedPose = true
+    lastClip = clip
+    lastTime = timeSec
+    lastLoop = loop
+    lastPrevClip = prevClip
+    lastPrevTime = prevTimeSec
+    lastPrevLoop = prevLoop
+    lastBlendAlpha = blendAlpha
+    lastHadOverlay = hasOverlay
   }
 
   fun draw(
@@ -360,7 +388,7 @@ class GlbAnimator(private val asset: GlbModelAsset) {
   ) {
     evaluate(clip, timeSec, loop, prevClip, prevTimeSec, prevLoop, blendAlpha, jointOverlay)
     val st = renderer.stack
-    val defaultMat = GlbMaterial("default", 0.7f, 0.7f, 0.7f, 1f, 0.1f, 0.7f, 0f, 0f, 0f, null, null)
+    val wasCulled = renderer.cullFaceEnabled
 
     for (ni in asset.meshNodeIndices) {
       val node = asset.nodes[ni]
@@ -387,8 +415,12 @@ class GlbAnimator(private val asset: GlbModelAsset) {
       st.push()
       st.mul(worldMats, ni * 16)
 
-      for (p in prims) {
-        val mat = asset.materials.getOrNull(p.materialIndex) ?: defaultMat
+      var skinBoundForNode = false
+      for (pi in 0 until prims.size) {
+        val p = prims[pi]
+        val mat = asset.materials.getOrNull(p.materialIndex) ?: DEFAULT_MATERIAL
+        renderer.setCullFace(!mat.doubleSided)
+
         val ov = matResolver?.invoke(mat)
         if (ov != null) {
           renderer.setMaterialLinear(
@@ -422,25 +454,28 @@ class GlbAnimator(private val asset: GlbModelAsset) {
           )
         }
 
-        if (skin != null && p.hasSkinningAttrs && boneCount > 0) {
-          renderer.drawSkinnedMesh(p.mesh, boneBuf, boneCount)
+        val useSkin = skin != null && p.hasSkinningAttrs && boneCount > 0
+        if (useSkin) {
+          if (!skinBoundForNode) {
+            renderer.beginSkinnedNode(boneBuf, boneCount)
+            skinBoundForNode = true
+          }
+          renderer.drawSkinnedPrimitiveOnly(p.mesh)
         } else {
+          if (skinBoundForNode) {
+            renderer.endSkinnedNode()
+            skinBoundForNode = false
+          }
           renderer.drawSkinnedMeshStatic(p.mesh)
         }
       }
 
+      if (skinBoundForNode) {
+        renderer.endSkinnedNode()
+      }
       st.pop()
     }
-  }
-
-  private fun MatrixStack.mul(mat: FloatArray, offset: Int) {
-    if (offset == 0) {
-      mul(mat)
-    } else {
-      val slice = FloatArray(16)
-      System.arraycopy(mat, offset, slice, 0, 16)
-      mul(slice)
-    }
+    renderer.setCullFace(wasCulled)
   }
 
   private fun findKeyPair(times: FloatArray, t: Float): Int {
@@ -613,6 +648,8 @@ class GlbAnimator(private val asset: GlbModelAsset) {
   }
 
   companion object {
+    private val DEFAULT_MATERIAL = GlbMaterial("default", 0.7f, 0.7f, 0.7f, 1f, 0.1f, 0.7f, 0f, 0f, 0f, null, null, false)
+
     /** Multiplies target local quaternion `localR[off..off+3]` by an incremental Euler XYZ rotation (radians). */
     fun rotateJointEuler(rotQuat: FloatArray, off: Int, rx: Float, ry: Float, rz: Float) {
       val cx = kotlin.math.cos(rx * 0.5f); val sx = kotlin.math.sin(rx * 0.5f)
@@ -714,6 +751,9 @@ class EntityAnimState(
     }
 
     currentTime += dt * rate
+    if (!currentLoop && currentClip != null && currentClip!!.duration > 1e-4f && currentTime > currentClip!!.duration) {
+      currentTime = currentClip!!.duration
+    }
     if (prevClip != null && prevLoop) {
       prevTime += dt * rate
     }
@@ -848,6 +888,7 @@ object GlbModelLoader {
           emissiveB = ec?.optDouble(2, 0.0)?.toFloat() ?: 0f,
           diffuse = resolveTex(pbr?.optJSONObject("baseColorTexture")),
           normal = resolveTex(m.optJSONObject("normalTexture")),
+          doubleSided = m.optBoolean("doubleSided", false),
         )
       )
     }

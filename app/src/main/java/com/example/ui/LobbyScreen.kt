@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
@@ -144,6 +145,7 @@ fun LobbyScreen(
   onStartQuickMatch: () -> Unit,
   onCreateRoom: () -> Unit,
   onJoinRoom: (String) -> Unit,
+  onOpenTrailerStudio: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -625,6 +627,16 @@ fun LobbyScreen(
               onClick = onStartOffline,
             )
 
+            ModeActionCard(
+              title = "TANITIM VİDEOSU (60 SN • MP4)",
+              subtitle = "Gerçek 3D sığınaktan müzikli 1 dakikalık sinematik fragmanı izle ve MP4 olarak kaydet.",
+              badge = "VİDEO STÜDYOSU",
+              accentColor = AlarmCrimson,
+              icon = Icons.Default.Movie,
+              testTag = "trailer_studio_button",
+              onClick = onOpenTrailerStudio,
+            )
+
             OnlineTransportToggleCard(
               onlineUseFirebase = onlineUseFirebase,
               isGoogleSignedIn = isGoogleSignedIn,
@@ -722,6 +734,15 @@ fun LobbyScreen(
             icon = Icons.Default.WifiOff,
             testTag = "offline_solo_button",
             onClick = onStartOffline,
+          )
+          ModeActionCard(
+            title = "TANITIM VİDEOSU (60 SN • MP4)",
+            subtitle = "Müzikli 1 dakikalık 3D sinematik fragmanı izle ve MP4 oluştur.",
+            badge = "VİDEO STÜDYOSU",
+            accentColor = AlarmCrimson,
+            icon = Icons.Default.Movie,
+            testTag = "trailer_studio_button",
+            onClick = onOpenTrailerStudio,
           )
           OnlineTransportToggleCard(
             onlineUseFirebase = onlineUseFirebase,

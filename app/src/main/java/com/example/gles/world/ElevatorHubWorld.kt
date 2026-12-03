@@ -208,6 +208,7 @@ class ElevatorHubRenderer(
   private val pointPosArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS * 3)
   private val pointColArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS * 3)
   private val pointRangeArr = FloatArray(BunkerWorldShader.MAX_POINT_LIGHTS)
+  private val targetDims = IntArray(2)
 
   private lateinit var floorMesh: GpuMesh
   private lateinit var ceilMesh: GpuMesh
@@ -296,11 +297,13 @@ class ElevatorHubRenderer(
     onDrawExtraTransparent: ((BunkerWorldShader, FloatArray) -> Unit)? = null,
   ) {
     val texPack = worldRenderer.pack ?: return
-    val wantsPostFx = settings.preset != GraphicsQualityPreset.PERFORMANCE &&
+    val isPerf = settings.preset == GraphicsQualityPreset.PERFORMANCE
+    val wantsPostFx = !isPerf &&
       (settings.bloomEnabled || settings.sharpenAndChromaticEnabled || settings.filmGrainEnabled)
-    val needsFbo = wantsPostFx || abs(settings.resolutionScale - 1f) > 0.02f
-    val renderW = (screenW * settings.resolutionScale).toInt().coerceAtLeast(160)
-    val renderH = (screenH * settings.resolutionScale).toInt().coerceAtLeast(100)
+    worldRenderer.computeTargetResolution(screenW, screenH, settings, targetDims)
+    val renderW = targetDims[0]
+    val renderH = targetDims[1]
+    val needsFbo = wantsPostFx || renderW != screenW || renderH != screenH
 
     val activeFbo = needsFbo && worldRenderer.postFx.ensureTarget(renderW, renderH)
 
@@ -321,6 +324,7 @@ class ElevatorHubRenderer(
       viewMat,
       cam.pos.x, cam.pos.y, cam.pos.z,
       cam.pos.x + cam.forward.x, cam.pos.y + cam.forward.y, cam.pos.z + cam.forward.z,
+      cam.up.x, cam.up.y, cam.up.z,
     )
     Matrix.multiplyMM(viewProjMat, 0, projMat, 0, viewMat, 0)
 
@@ -328,6 +332,7 @@ class ElevatorHubRenderer(
 
     val prog = worldRenderer.shader.program
     prog.use()
+    worldRenderer.resetFrameShaderCache(settings.preset)
     val qualityTier = when (settings.preset) {
       GraphicsQualityPreset.PERFORMANCE -> 0
       GraphicsQualityPreset.LOW -> 1
@@ -345,18 +350,35 @@ class ElevatorHubRenderer(
     texPack.flashlightCookieTex.bind(2)
     prog.setInt("uFlashCookieMap", 2)
     prog.setInt("uHasFlashCookie", 1)
-    prog.setVec3("uFlashPos", cam.pos.x, cam.pos.y - 0.06f, cam.pos.z)
-    prog.setVec3("uFlashDir", cam.forward.x, cam.forward.y, cam.forward.z)
-    prog.setVec3("uFlashRight", cam.right.x, cam.right.y, cam.right.z)
-    prog.setVec3("uFlashUp", cam.up.x, cam.up.y, cam.up.z)
+    val fLen = kotlin.math.sqrt(
+      cam.forward.x * cam.forward.x + cam.forward.y * cam.forward.y + cam.forward.z * cam.forward.z
+    ).coerceAtLeast(1e-4f)
+    val fdx = cam.forward.x / fLen
+    val fdy = cam.forward.y / fLen
+    val fdz = cam.forward.z / fLen
+    var rx = cam.right.x
+    var ry = cam.right.y
+    var rz = cam.right.z
+    var ux = ry * fdz - rz * fdy
+    var uy = rz * fdx - rx * fdz
+    var uz = rx * fdy - ry * fdx
+    val uLen = kotlin.math.sqrt(ux * ux + uy * uy + uz * uz).coerceAtLeast(1e-4f)
+    ux /= uLen; uy /= uLen; uz /= uLen
+    rx = fdy * uz - fdz * uy
+    ry = fdz * ux - fdx * uz
+    rz = fdx * uy - fdy * ux
+    prog.setVec3("uFlashPos", cam.pos.x + fdx * 0.10f, cam.pos.y - 0.05f + fdy * 0.10f, cam.pos.z + fdz * 0.10f)
+    prog.setVec3("uFlashDir", fdx, fdy, fdz)
+    prog.setVec3("uFlashRight", rx, ry, rz)
+    prog.setVec3("uFlashUp", ux, uy, uz)
     prog.setVec3("uFlashColor", 1.0f, 0.92f, 0.80f)
     prog.setInt("uFlashUvMode", 0)
     prog.setFloat("uFlashIntensity", if (cam.flashlightOn) cam.flashlightIntensity * 0.85f else 0f)
     prog.setFloat("uFlashCosInner", 0.92f)
     prog.setFloat("uFlashCosOuter", 0.72f)
-    prog.setFloat("uFlashRange", 22f)
+    prog.setFloat("uFlashRange", if (isPerf) 16f else 22f)
 
-    val maxLights = if (qualityTier == 0) 4 else if (qualityTier == 1) 6 else BunkerWorldShader.MAX_POINT_LIGHTS
+    val maxLights = if (qualityTier == 0) 2 else if (qualityTier == 1) 4 else BunkerWorldShader.MAX_POINT_LIGHTS
     val lightCount = activeLights.size.coerceAtMost(maxLights)
     for (i in 0 until lightCount) {
       val l = activeLights[i]
@@ -371,18 +393,20 @@ class ElevatorHubRenderer(
     worldRenderer.shader.setPointLights(pointPosArr, pointColArr, pointRangeArr, lightCount)
     prog.setInt("uDiffuseMap", 0)
     prog.setInt("uNormalMap", 1)
-    prog.setFloat("uUvClue", 0f)
-    prog.setFloat("uHorrorSkin", 0f)
     worldRenderer.shader.setSkinning(false)
 
     drawOpaqueAtrium(timeSec, texPack)
+    worldRenderer.setCullFace(false)
     onDrawExtraOpaque?.invoke(worldRenderer.shader, viewProjMat)
+    worldRenderer.setCullFace(false)
 
     GLES30.glEnable(GLES30.GL_BLEND)
     GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
     GLES30.glDepthMask(false)
     drawTransparentAtrium(cam, texPack)
+    worldRenderer.setCullFace(false)
     onDrawExtraTransparent?.invoke(worldRenderer.shader, viewProjMat)
+    worldRenderer.setCullFace(false)
     GLES30.glDepthMask(true)
     GLES30.glDisable(GLES30.GL_BLEND)
 

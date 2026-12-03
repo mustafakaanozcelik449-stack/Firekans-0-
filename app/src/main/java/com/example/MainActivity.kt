@@ -65,6 +65,7 @@ import com.example.ui.InGameTopOverlay
 import com.example.ui.LobbyScreen
 import com.example.ui.NativeGameHud
 import com.example.ui.NativeGlSurfaceContainer
+import com.example.ui.TrailerScreen
 import com.example.ui.WaitingLobbyOverlay
 import com.example.ui.theme.AlarmCrimson
 import com.example.ui.theme.BioAmber
@@ -160,7 +161,7 @@ class MainActivity : ComponentActivity() {
           )
         }
 
-        val keepAwake = screenState is ScreenState.SessionActive
+        val keepAwake = screenState is ScreenState.SessionActive || screenState is ScreenState.Trailer
         DisposableEffect(keepAwake) {
           if (keepAwake) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -314,6 +315,7 @@ class MainActivity : ComponentActivity() {
                           onJoinRoom = { code ->
                             launchWithOptionalMicPrompt { gameViewModel.joinPrivateRoom(code) }
                           },
+                          onOpenTrailerStudio = gameViewModel::openTrailerStudio,
                         )
                       }
                     }
@@ -410,6 +412,12 @@ class MainActivity : ComponentActivity() {
                       result = state.result,
                       onReplay = { gameViewModel.replayLastMode(state.result.mode) },
                       onBackToMenu = gameViewModel::leaveSession,
+                    )
+                  }
+
+                  is ScreenState.Trailer -> {
+                    TrailerScreen(
+                      onBack = gameViewModel::closeTrailerStudio,
                     )
                   }
                 }

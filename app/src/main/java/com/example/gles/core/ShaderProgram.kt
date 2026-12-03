@@ -279,8 +279,7 @@ float horrorField(vec3 p) {
   return a * 0.65 + b * 0.35;
 }
 
-vec3 perturbHorrorNormal(vec3 N, vec3 pos, float strength) {
-  float f = horrorField(pos);
+vec3 perturbHorrorNormal(vec3 N, vec3 pos, float f, float strength) {
   vec3 grad = vec3(dFdx(f), dFdy(f), 0.0);
   vec3 dp1 = dFdx(pos);
   vec3 dp2 = dFdy(pos);
@@ -304,10 +303,11 @@ void main() {
 
   float cavityGrime = 1.0;
   float ridgeVeins = 0.0;
-  if (uHorrorSkin > 0.5) {
-    float hf = horrorField(vWorldPos * (uHorrorSkin > 1.5 ? 1.35 : 0.95));
-    cavityGrime = mix(0.68, 1.08, smoothstep(-0.6, 0.7, hf));
-    ridgeVeins = smoothstep(0.55, 0.92, hf);
+  float horrorSample = 0.0;
+  if (uHorrorSkin > 0.5 && uQualityTier >= 1) {
+    horrorSample = horrorField(vWorldPos * (uHorrorSkin > 1.5 ? 1.35 : 0.95));
+    cavityGrime = mix(0.68, 1.08, smoothstep(-0.6, 0.7, horrorSample));
+    ridgeVeins = smoothstep(0.55, 0.92, horrorSample);
     albedo.rgb *= cavityGrime;
   }
 
@@ -324,8 +324,8 @@ void main() {
     if (uHasNormal == 1 && uQualityTier >= 1) {
       N = perturbNormal(N, vWorldPos, vUv);
     }
-    if (uHorrorSkin > 0.5 && uQualityTier >= 1) {
-      N = perturbHorrorNormal(N, vWorldPos, uHorrorSkin > 1.5 ? 0.55 : 0.40);
+    if (uHorrorSkin > 0.5 && uQualityTier >= 2) {
+      N = perturbHorrorNormal(N, vWorldPos, horrorSample, uHorrorSkin > 1.5 ? 0.55 : 0.40);
     }
 
     // Hemisphere ambient
@@ -343,22 +343,25 @@ void main() {
     float shininess = mix(110.0, 7.0, clamp(effRough, 0.05, 0.98));
     float specScale = mix(0.22, 1.05, clamp(1.0 - effRough + uMetallic * 0.45, 0.0, 1.0));
 
-    // Tactical Flashlight Spotlight + Optical Cookie
+    // Tactical Flashlight Spotlight + Optical Cookie (squared distance early-out)
     float uvBoost = 0.0;
     if (uFlashIntensity > 0.005) {
       vec3 toSurf = vWorldPos - uFlashPos;
-      float fDist = length(toSurf);
-      if (fDist < uFlashRange) {
+      float fDistSq = dot(toSurf, toSurf);
+      float fRangeSq = uFlashRange * uFlashRange;
+      if (fDistSq < fRangeSq) {
+        float fDist = sqrt(fDistSq);
         vec3 Lf = toSurf / max(fDist, 1e-4);
-        float cosTheta = dot(Lf, normalize(uFlashDir));
+        float cosTheta = dot(Lf, uFlashDir);
         float cone = smoothstep(uFlashCosOuter, uFlashCosInner, cosTheta);
         if (cone > 0.001) {
           float att = clamp(1.0 - (fDist / uFlashRange), 0.0, 1.0);
           att = att * att;
           float cookie = 1.0;
           if (uHasFlashCookie == 1) {
-            float projX = dot(Lf, uFlashRight) / max(0.001, sqrt(1.0 - uFlashCosOuter * uFlashCosOuter));
-            float projY = dot(Lf, uFlashUp) / max(0.001, sqrt(1.0 - uFlashCosOuter * uFlashCosOuter));
+            float invSinCone = inversesqrt(max(1.0 - uFlashCosOuter * uFlashCosOuter, 1e-4));
+            float projX = dot(Lf, uFlashRight) * invSinCone;
+            float projY = dot(Lf, uFlashUp) * invSinCone;
             vec2 cuv = vec2(projX * 0.5 + 0.5, projY * 0.5 + 0.5);
             cookie = texture(uFlashCookieMap, clamp(cuv, 0.0, 1.0)).r;
           }
@@ -370,7 +373,7 @@ void main() {
             spec = pow(max(dot(N, H), 0.0), shininess) * specScale;
           }
           float fPower = uFlashIntensity * cone * att * cookie;
-          vec3 sss = uHorrorSkin > 0.5
+          vec3 sss = (uQualityTier >= 1 && uHorrorSkin > 0.5)
             ? vec3(0.32, 0.03, 0.025) * pow(clamp(dot(N, L) + 0.32, 0.0, 1.0), 2.2) * (0.45 + 0.55 * fresnel)
             : vec3(0.0);
           totalLight += uFlashColor * fPower * (albedo.rgb * ndotl + sss + vec3(spec) * mix(vec3(1.0), albedo.rgb, uMetallic * 0.65));
@@ -381,14 +384,15 @@ void main() {
       }
     }
 
-    // Dynamic Point Lights (tiered count + specular cost)
-    int maxLights = uQualityTier == 0 ? min(uPointCount, 4) : (uQualityTier == 1 ? min(uPointCount, 6) : min(uPointCount, 10));
+    // Dynamic Point Lights (squared distance early-out + tiered cap: 2 / 4 / 10)
+    int maxLights = uQualityTier == 0 ? min(uPointCount, 2) : (uQualityTier == 1 ? min(uPointCount, 4) : min(uPointCount, 10));
     for (int i = 0; i < 10; i++) {
       if (i >= maxLights) break;
       vec3 toLight = uPointPos[i] - vWorldPos;
-      float d = length(toLight);
       float range = max(uPointRange[i], 0.1);
-      if (d < range) {
+      float dSq = dot(toLight, toLight);
+      if (dSq < range * range) {
+        float d = sqrt(dSq);
         vec3 L = toLight / max(d, 1e-4);
         float att = clamp(1.0 - (d / range), 0.0, 1.0);
         att = att * att;
@@ -413,13 +417,21 @@ void main() {
     }
   }
 
-  // Exponential Squared Horror Fog
-  float fogFactor = 1.0 - exp(-pow(distCam * uFogDensity, 2.0));
-  vec3 litFogged = mix(totalLight, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  // Exponential Squared Horror Fog (multiplied instead of pow)
+  float fogArg = distCam * uFogDensity;
+  float fogFactor = clamp(1.0 - exp(-(fogArg * fogArg)), 0.0, 1.0);
+  vec3 litFogged = mix(totalLight, uFogColor, fogFactor);
 
-  // Exposure + ACES Filmic Tone Mapping + Gamma
-  vec3 mapped = acesToneMap(litFogged * uExposure);
-  mapped = pow(mapped, vec3(1.0 / 2.2));
+  // Exposure + Tone Mapping + Gamma (fast Reinhard + sqrt gamma in Performance Mode)
+  vec3 mapped;
+  vec3 exposed = litFogged * uExposure;
+  if (uQualityTier == 0) {
+    mapped = exposed / (vec3(1.0) + exposed);
+    mapped = sqrt(max(mapped, vec3(0.0)));
+  } else {
+    mapped = acesToneMap(exposed);
+    mapped = pow(mapped, vec3(1.0 / 2.2));
+  }
   fragColor = vec4(mapped, albedo.a);
 }
 """

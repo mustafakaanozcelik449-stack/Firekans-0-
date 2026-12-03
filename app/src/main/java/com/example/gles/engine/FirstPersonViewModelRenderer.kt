@@ -123,6 +123,8 @@ class FirstPersonViewModelRenderer {
     uvMode: Boolean,
   ) {
     if (hiding) return
+    val prevCull = renderer.cullFaceEnabled
+    renderer.setCullFace(true)
     val st = renderer.stack
     st.push()
     st.translate(camX, camY, camZ)
@@ -193,11 +195,13 @@ class FirstPersonViewModelRenderer {
         emissiveIntensity = if (flashlightOn) 2.2f else 0f,
         unlit = flashlightOn,
       )
+      renderer.setCullFace(false)
       st.push()
       st.translate(0f, 0f, -0.138f)
       st.rotateY(PI.toFloat())
       renderer.drawMesh(lensMesh)
       st.pop()
+      renderer.setCullFace(true)
 
       st.pop() // flashlight hand
     }
@@ -248,6 +252,7 @@ class FirstPersonViewModelRenderer {
     }
 
     st.pop() // camera local
+    renderer.setCullFace(prevCull)
   }
 
   fun drawTransparent(

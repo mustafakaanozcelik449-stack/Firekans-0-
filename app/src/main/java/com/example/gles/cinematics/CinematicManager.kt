@@ -166,7 +166,11 @@ class ArrivalDiorama(
     val cp = cos(pitch)
     outCam.forward.set(sin(yaw) * cp, sin(pitch), -cos(yaw) * cp).normalize()
     outCam.right.set(cos(yaw), 0f, sin(yaw)).normalize()
-    outCam.up.set(0f, 1f, 0f)
+    outCam.up.set(
+      outCam.right.y * outCam.forward.z - outCam.right.z * outCam.forward.y,
+      outCam.right.z * outCam.forward.x - outCam.right.x * outCam.forward.z,
+      outCam.right.x * outCam.forward.y - outCam.right.y * outCam.forward.x,
+    ).normalize()
     outCam.fovDeg = if (elapsed in 2.0f..3.9f) 82f else 76f
     outCam.flashlightOn = false
   }
@@ -611,6 +615,14 @@ class CinematicManager {
     }
   }
 
+  private fun setOrthoUp(outCam: CameraRenderState) {
+    outCam.up.set(
+      outCam.right.y * outCam.forward.z - outCam.right.z * outCam.forward.y,
+      outCam.right.z * outCam.forward.x - outCam.right.x * outCam.forward.z,
+      outCam.right.x * outCam.forward.y - outCam.right.y * outCam.forward.x,
+    ).normalize()
+  }
+
   fun applyCameraOverride(tSec: Float, outCam: CameraRenderState): Boolean {
     if (type == CinematicType.NONE) return false
     when (type) {
@@ -626,7 +638,7 @@ class CinematicManager {
         outCam.pos.set(camStartX, y, camStartZ)
         outCam.forward.set(0f, sin(pitch), -cos(pitch)).normalize()
         outCam.right.set(1f, 0f, 0f)
-        outCam.up.set(0f, 1f, 0f)
+        setOrthoUp(outCam)
         outCam.fovDeg = GlMath.lerp(82f, 72f, smooth)
         return true
       }
@@ -640,7 +652,7 @@ class CinematicManager {
         outCam.pos.set(camX, targetY - 0.04f, camZ)
         outCam.forward.set(npc.x - camX, targetY - (targetY - 0.04f), npc.z - camZ).normalize()
         outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        outCam.up.set(0f, 1f, 0f)
+        setOrthoUp(outCam)
         outCam.fovDeg = 54f
         return true
       }
@@ -654,7 +666,7 @@ class CinematicManager {
         outCam.pos.set(cx, 1.48f, cz)
         outCam.forward.set(npc.x - cx, 1.38f - 1.48f, npc.z - cz).normalize()
         outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        outCam.up.set(0f, 1f, 0f)
+        setOrthoUp(outCam)
         outCam.fovDeg = 58f
         return true
       }
@@ -668,7 +680,7 @@ class CinematicManager {
         )
         outCam.forward.set(camTargetX - camStartX, 1.68f - cy, camTargetZ - camStartZ).normalize()
         outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        outCam.up.set(0f, 1f, 0f)
+        setOrthoUp(outCam)
         outCam.fovDeg = if (type == CinematicType.GRAB_KILL) 84f else 76f
         return true
       }
@@ -679,7 +691,7 @@ class CinematicManager {
         outCam.pos.set(cx, camStartY, cz)
         outCam.forward.set(camTargetX - cx, camTargetY - camStartY, camTargetZ - cz).normalize()
         outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        outCam.up.set(0f, 1f, 0f)
+        setOrthoUp(outCam)
         outCam.fovDeg = 60f
         return true
       }

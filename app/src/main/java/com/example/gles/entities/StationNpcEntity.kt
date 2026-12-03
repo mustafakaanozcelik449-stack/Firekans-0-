@@ -409,7 +409,8 @@ class StationNpc(val spec: NpcSpec) {
         val fwdX = sin(baseYaw)
         val fwdZ = cos(baseYaw)
         val muzzle = Vec3(x + fwdX * 0.45f, 1.35f, z + fwdZ * 0.45f)
-        val hit = Vec3(combatTarget.x, 1.32f, combatTarget.z)
+        val hitY = if (combatTarget.y > 1.8f) combatTarget.y - 0.35f else combatTarget.y + 1.32f
+        val hit = Vec3(combatTarget.x, hitY, combatTarget.z)
         onFireShot(this, combatTarget, muzzle, hit)
         if (calloutCooldown <= 0f && spec.combatLines.isNotEmpty()) {
           calloutCooldown = 13.0f
@@ -826,14 +827,15 @@ class NpcSystem(private val worldState: StationWorldState) {
 
   fun drawOpaque(renderer: StationWorldRenderer, timeSec: Float = 0f) {
     val a = assets ?: return
-    for (npc in npcs) {
-      if (!renderer.isVisibleNow(npc.x, npc.z, maxDistSq = 950f)) continue
+    for (i in 0 until npcs.size) {
+      val npc = npcs[i]
+      if (!renderer.isVisibleNow(npc.x, npc.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) continue
       npc.drawOpaque(renderer, a, timeSec)
     }
 
     // Fallen Guard (Onur) in Karantina Koğuşu using rigged GLB Defeat pose
     val fg = worldState.fallenGuardPos
-    if (!renderer.isVisibleNow(fg.x, fg.z, maxDistSq = 950f)) return
+    if (!renderer.isVisibleNow(fg.x, fg.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) return
     val st = renderer.stack
     val fgModel = a.soldierMModel
     val fgAnim = a.soldierMAnim
@@ -911,8 +913,9 @@ class NpcSystem(private val worldState: StationWorldState) {
 
   fun drawTransparent(renderer: StationWorldRenderer) {
     val a = assets ?: return
-    for (npc in npcs) {
-      if (!renderer.isVisibleNow(npc.x, npc.z, maxDistSq = 950f)) continue
+    for (i in 0 until npcs.size) {
+      val npc = npcs[i]
+      if (!renderer.isVisibleNow(npc.x, npc.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) continue
       if (npc.state == "FALLEN") {
         renderer.drawContactShadow(npc.x, npc.z, 1.20f, 1.35f, 0.45f)
       } else {
@@ -921,7 +924,7 @@ class NpcSystem(private val worldState: StationWorldState) {
     }
 
     val fg = worldState.fallenGuardPos
-    if (!renderer.isVisibleNow(fg.x, fg.z, maxDistSq = 950f)) return
+    if (!renderer.isVisibleNow(fg.x, fg.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) return
     renderer.drawContactShadow(fg.x, fg.z, 1.35f, 1.55f, 0.46f)
     val st = renderer.stack
     renderer.setMaterial(baseColorHex = 0x3b0406, alpha = 0.90f, roughness = 0.16f)

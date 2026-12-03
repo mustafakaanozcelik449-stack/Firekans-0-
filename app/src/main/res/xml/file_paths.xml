@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="movies"
+        path="Movies/" />
+    <files-path
+        name="internal_movies"
+        path="Frekans-0/" />
+    <cache-path
+        name="trailer_cache"
+        path="trailers/" />
+</paths>

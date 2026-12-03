@@ -98,7 +98,7 @@ class RemotePlayerGlRenderer {
     val anim = soldierAnimator
     for (r in remotes) {
       if (!r.alive || r.hiding) continue
-      if (!renderer.isVisibleNow(r.x, r.z, maxDistSq = 950f)) continue
+      if (!renderer.isVisibleNow(r.x, r.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) continue
 
       val prev = prevPositions[r.id]
       val moveDist = if (prev != null) hypot(r.x - prev.first, r.z - prev.second) else 0f
@@ -290,13 +290,13 @@ class RemotePlayerGlRenderer {
     if (remotes.isEmpty()) return
     for (r in remotes) {
       if (!r.alive || r.hiding) continue
-      if (!renderer.isVisibleNow(r.x, r.z, maxDistSq = 950f)) continue
+      if (!renderer.isVisibleNow(r.x, r.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) continue
       renderer.drawContactShadow(r.x, r.z, 0.92f, 0.92f, 0.50f)
     }
 
     val visibleCones = remotes
       .asSequence()
-      .filter { it.alive && !it.hiding && it.flashlightOn && renderer.isVisibleNow(it.x, it.z, maxDistSq = 950f) }
+      .filter { it.alive && !it.hiding && it.flashlightOn && renderer.isVisibleNow(it.x, it.z, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true) }
       .sortedBy { r ->
         val dx = r.x - camX
         val dz = r.z - camZ

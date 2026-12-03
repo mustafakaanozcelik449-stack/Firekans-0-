@@ -181,6 +181,11 @@ class MatrixStack(maxDepth: Int = 32) {
     Matrix.multiplyMM(tmp, 0, stack[topIndex], 0, mat, 0)
     System.arraycopy(tmp, 0, stack[topIndex], 0, 16)
   }
+
+  fun mul(mat: FloatArray, offset: Int) {
+    Matrix.multiplyMM(tmp, 0, stack[topIndex], 0, mat, offset)
+    System.arraycopy(tmp, 0, stack[topIndex], 0, 16)
+  }
 }
 
 /**

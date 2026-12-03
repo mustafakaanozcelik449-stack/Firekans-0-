@@ -173,6 +173,14 @@ class NativeGameEngine(
   private var nextMonsterBroadcastMs = 0L
   private var assignedMonsterLabelCache = ""
 
+  // Pre-allocated scratch collections reused every frame in updateMonstersAndThreat
+  private val aliveIdsScratch = ArrayList<String>(8)
+  private val ownersScratch = ArrayList<String>(8)
+  private val ownedIndicesScratch = HashSet<Int>(8)
+  private val ownedNamesScratch = ArrayList<String>(8)
+  private val targetsScratch = ArrayList<PlayerTargetInfo>(8)
+  private val flaresScratch = ArrayList<ActiveFlarePos>(8)
+
   private val netCallbacks =
     object : NativeNetworkCallbacks {
       override fun onStatus(status: NativeNetworkStatus) {
@@ -284,6 +292,8 @@ class NativeGameEngine(
   private var wasInChase = false
   private var currentMonsterState = "PATROL"
   private var currentThreatMonsterName = ""
+  private var tavanSpotWarnCooldown = 0f
+  private var tavanSparkCooldown = 0f
   private var activeMimicBanner = false
   private var mimicSpeakerName = ""
   private var mimicTimer = 0f
@@ -1069,7 +1079,7 @@ class NativeGameEngine(
     }
 
       if (nowMs >= nextTelemetryMs) {
-        nextTelemetryMs = nowMs + 110L
+        nextTelemetryMs = nowMs + if (config.performanceMode) 155L else 110L
         publishHudNow()
       }
     }
@@ -1090,7 +1100,7 @@ class NativeGameEngine(
     if (!inCutscene && !keypadOpen && !inventoryOpen) {
       val lookGain = 0.0042f * config.sensitivity
       playerYaw -= dxLook * lookGain
-      playerPitch = (playerPitch - dyLook * lookGain).coerceIn(-1.24f, 1.24f)
+      playerPitch = (playerPitch - dyLook * lookGain).coerceIn(-1.38f, 1.38f)
     }
 
     // Hand inertia lag
@@ -1219,8 +1229,9 @@ class NativeGameEngine(
     stepImpact = max(0f, stepImpact - dt * 0.24f)
 
     // Safe Zone sanity recovery & Airlock escape victory check
-    val g = StationMap.worldToGrid(playerX, playerZ)
-    val inSafeZone = StationMap.isSafeZoneCell(g.gx, g.gz)
+    val gx = StationMap.worldToGridX(playerX)
+    val gz = StationMap.worldToGridZ(playerZ)
+    val inSafeZone = StationMap.isSafeZoneCell(gx, gz)
     if (!wasSafeZoneLastTick && inSafeZone && prevMonsterDist < 12f) {
       incMetric("closeCalls", 1L)
       incMetric("chasesEscaped", 1L)
@@ -1302,7 +1313,11 @@ class NativeGameEngine(
       val cosP = cos(playerPitch)
       cam.forward.set(-sin(playerYaw) * cosP, sin(playerPitch), -cos(playerYaw) * cosP).normalize()
       cam.right.set(cos(playerYaw), 0f, -sin(playerYaw)).normalize()
-      cam.up.set(0f, 1f, 0f)
+      cam.up.set(
+        cam.right.y * cam.forward.z - cam.right.z * cam.forward.y,
+        cam.right.z * cam.forward.x - cam.right.x * cam.forward.z,
+        cam.right.x * cam.forward.y - cam.right.y * cam.forward.x,
+      ).normalize()
       cam.fovDeg = camFovCurrent
     }
 
@@ -1381,30 +1396,44 @@ class NativeGameEngine(
     diff: EngineDifficultyProfile,
     inCutscene: Boolean,
   ) {
-    val aliveIds = buildList {
-      if (alive) add(network.myId)
-      for (r in remotes.values) {
-        if (r.alive) add(r.id)
-      }
-    }.sorted()
-    val owners = if (aliveIds.isNotEmpty()) aliveIds else (remotes.keys + network.myId).sorted()
-    val ownedIndices = HashSet<Int>(4)
-    val ownedNames = ArrayList<String>(4)
-    monsters.all.forEachIndexed { idx, m ->
-      val ownerId =
-        if (role == RoomRole.SOLO || owners.isEmpty()) network.myId
-        else owners[idx % owners.size]
-      if (ownerId == network.myId) {
-        ownedIndices.add(idx)
-        ownedNames.add(m.name)
-      }
-    }
-    assignedMonsterLabelCache =
-      if (role == RoomRole.SOLO || remotes.isEmpty()) "" else ownedNames.joinToString(", ")
+    aliveIdsScratch.clear()
+    ownersScratch.clear()
+    ownedIndicesScratch.clear()
+    ownedNamesScratch.clear()
 
-    if (ownedIndices.isNotEmpty()) {
-      val targets = ArrayList<PlayerTargetInfo>(1 + remotes.size)
-      targets.add(
+    if (role == RoomRole.SOLO || remotes.isEmpty()) {
+      for (idx in 0 until monsters.all.size) {
+        ownedIndicesScratch.add(idx)
+      }
+      assignedMonsterLabelCache = ""
+    } else {
+      if (alive) aliveIdsScratch.add(network.myId)
+      for (r in remotes.values) {
+        if (r.alive) aliveIdsScratch.add(r.id)
+      }
+      if (aliveIdsScratch.isNotEmpty()) {
+        aliveIdsScratch.sort()
+        ownersScratch.addAll(aliveIdsScratch)
+      } else {
+        ownersScratch.add(network.myId)
+        for (k in remotes.keys) ownersScratch.add(k)
+        ownersScratch.sort()
+      }
+      val allMonsters = monsters.all
+      for (idx in 0 until allMonsters.size) {
+        val m = allMonsters[idx]
+        val ownerId = if (ownersScratch.isEmpty()) network.myId else ownersScratch[idx % ownersScratch.size]
+        if (ownerId == network.myId) {
+          ownedIndicesScratch.add(idx)
+          ownedNamesScratch.add(m.name)
+        }
+      }
+      assignedMonsterLabelCache = ownedNamesScratch.joinToString(", ")
+    }
+
+    if (ownedIndicesScratch.isNotEmpty()) {
+      targetsScratch.clear()
+      targetsScratch.add(
         PlayerTargetInfo(
           id = network.myId,
           name = config.playerName,
@@ -1419,7 +1448,7 @@ class NativeGameEngine(
         )
       )
       for (r in remotes.values) {
-        targets.add(
+        targetsScratch.add(
           PlayerTargetInfo(
             id = r.id,
             name = r.name,
@@ -1435,16 +1464,21 @@ class NativeGameEngine(
         )
       }
 
-      val flares = particles.activeFlares.map { ActiveFlarePos(it.x, it.z) }
+      flaresScratch.clear()
+      val activeFlares = particles.activeFlares
+      for (i in 0 until activeFlares.size) {
+        val fl = activeFlares[i]
+        flaresScratch.add(ActiveFlarePos(fl.x, fl.z))
+      }
       val tuning = DifficultyTuning(diff.speedMult, diff.detectMult, diff.damage)
 
       monsters.updateOwnedHost(
-        ownedIndices = ownedIndices,
+        ownedIndices = ownedIndicesScratch,
         dt = dt,
-        players = targets,
+        players = targetsScratch,
         alarmActive = worldState.serverActive,
         doors = worldState.doors,
-        flares = flares,
+        flares = flaresScratch,
         diffCfg = tuning,
         onPlayerHit = { hitPlayerId, monsterName ->
           if (hitPlayerId == network.myId) {
@@ -1472,7 +1506,7 @@ class NativeGameEngine(
 
       if (role != RoomRole.SOLO && nowMs >= nextMonsterBroadcastMs) {
         nextMonsterBroadcastMs = nowMs + 75L
-        for (idx in ownedIndices) {
+        for (idx in ownedIndicesScratch) {
           val m = monsters.all[idx]
           network.sendMonsterState(m.name, m.x, m.z, m.yaw, m.state)
         }
@@ -1480,10 +1514,61 @@ class NativeGameEngine(
     }
 
     // Smoothly interpolate any monster simulated on another peer's device
-    monsters.all.forEachIndexed { idx, m ->
-      if (idx !in ownedIndices) {
+    val allMonsters = monsters.all
+    for (idx in 0 until allMonsters.size) {
+      if (idx !in ownedIndicesScratch) {
+        val m = allMonsters[idx]
         m.x += (m.targetX - m.x) * min(1f, dt * 10f)
         m.z += (m.targetZ - m.z) * min(1f, dt * 10f)
+        m.interpolateHeightRemote(dt)
+      }
+    }
+
+    tavanSpotWarnCooldown = max(0f, tavanSpotWarnCooldown - dt)
+    tavanSparkCooldown = max(0f, tavanSparkCooldown - dt)
+    val tavan = monsters.tavan
+    if (tavan.ceilingDropBurstPending) {
+      tavan.ceilingDropBurstPending = false
+      particles.emitShockwaveRing(tavan.x, 0.25f, tavan.z, 0xff3d00, 10.5f)
+      particles.emitSparks(tavan.x, 0.45f, tavan.z, 0xff7043, 18, 1.35f)
+      audio.playObjectBounce("METAL", 1.15f, "METAL", tavan.x, tavan.z)
+      audio.playMonsterRoar("SURUNGEN", tavan.x, tavan.z)
+      if (hypot(tavan.x - playerX, tavan.z - playerZ) < 10f) {
+        haptics.trigger("heavy_stomp", 1.25f)
+      }
+    }
+
+    // Upward flashlight beam spots & deters TAVAN-11 when stalking on the ceiling
+    if (alive && !inCutscene && flashlightOn && hidingLocker == null && battery > 1f && tavan.y > 2.2f) {
+      val cam = glRenderer.camera
+      if (cam.forward.y > 0.24f) {
+        val dx = tavan.x - cam.pos.x
+        val dy = (tavan.y - 0.28f) - cam.pos.y
+        val dz = tavan.z - cam.pos.z
+        val dist3 = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+        if (dist3 in 0.8f..13.5f) {
+          val dot3 = (dx * cam.forward.x + dy * cam.forward.y + dz * cam.forward.z) / dist3
+          if (dot3 > 0.84f && StationMap.hasLineOfSight(playerX, playerZ, tavan.x, tavan.z, worldState.doors)) {
+            if (tavan.applyFlashlightDeterrent(uvMode, playerX, playerZ)) {
+              audio.playCrawlerHiss(dist3, true, tavan.x, tavan.z)
+              if (tavanSpotWarnCooldown <= 0f) {
+                tavanSpotWarnCooldown = 6.0f
+                showBanner(
+                  if (uvMode) "UV ışığı TAVAN-11'i tavana geri püskürttü!" else "YUKARIYA BAK! TAVAN-11 tavandan takip ediyor!",
+                  2.4f,
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (tavan.y > 2.2f && tavanSparkCooldown <= 0f) {
+      val dTavan = hypot(tavan.x - playerX, tavan.z - playerZ)
+      if (dTavan < 11.5f) {
+        tavanSparkCooldown = if (tavan.state == "CEILING_STALK") 0.42f else 0.95f
+        particles.emitSparks(tavan.x, tavan.y - 0.15f, tavan.z, 0xff8a3d, 3, 0.65f)
       }
     }
 
@@ -1498,25 +1583,33 @@ class NativeGameEngine(
         closestName = m.name
         currentMonsterState = m.state
       }
-      if (m.state == "CHASE") anyChase = true
+      if (m.state == "CHASE" || m.state == "CEILING_DROP" || m.state == "CEILING_STALK") anyChase = true
 
-      val mChasing = m.state == "CHASE"
+      val mChasing = m.state == "CHASE" || m.state == "CEILING_DROP" || m.state == "CEILING_STALK"
       val surf = StationMap.getFloorSurfaceAt(m.x, m.z, worldState.puddleZones).name
       when (m.name) {
         "YANKI-01" -> {
           audio.updateMonsterPosition(m.x, 1.5f, m.z)
           audio.playMonsterFootstep(d, mChasing, surf, m.x, m.z)
         }
-        "GÖLGE" -> {
+        "GÖLGE-04" -> {
           audio.updateStalkerPosition(m.x, 1.6f, m.z)
           audio.playStalkerSonar(d, mChasing, m.x, m.z)
           audio.playStalkerStep(d, mChasing, surf, m.x, m.z)
         }
-        "SÜRÜNGEN" -> {
+        "SÜRÜNGEN-07" -> {
           audio.playCrawlerStep(d, mChasing, m.x, m.z)
           audio.playCrawlerHiss(d, mChasing, m.x, m.z)
         }
-        "NÖBETÇİ" -> {
+        "TAVAN-11" -> {
+          if (m.y > 2.2f) {
+            audio.playCrawlerHiss(d, mChasing, m.x, m.z)
+            audio.playCrawlerStep(d, mChasing, m.x, m.z)
+          } else {
+            audio.playCrawlerStep(d, mChasing, m.x, m.z)
+          }
+        }
+        "NÖBETÇİ-09" -> {
           if (audio.playHeavyStep(d, mChasing, m.x, m.z)) {
             haptics.trigger("heavy_stomp", (1f - d / 14f).coerceIn(0.35f, 1.1f))
           }
@@ -1526,9 +1619,9 @@ class NativeGameEngine(
 
     if (anyChase && !wasInChase && !inCutscene) {
       val roarKey = when (closestName) {
-        "GÖLGE" -> "GOLGE"
-        "SÜRÜNGEN" -> "SURUNGEN"
-        "NÖBETÇİ" -> "NOBETCI"
+        "GÖLGE-04" -> "GOLGE"
+        "SÜRÜNGEN-07", "TAVAN-11" -> "SURUNGEN"
+        "NÖBETÇİ-09" -> "NOBETCI"
         else -> "YANKI"
       }
       audio.playMonsterRoar(roarKey)
@@ -2113,14 +2206,16 @@ class NativeGameEngine(
     val fwd = glRenderer.camera.forward
     val startV = Vec3(playerX + fwd.x * 0.35f, camYCurrent - 0.12f, playerZ + fwd.z * 0.35f)
     var hitTarget: BaseMonster? = null
-    var bestD = 9.5f
+    var bestD = 10.5f
     for (m in monsters.all) {
       val dx = m.x - playerX
+      val targetY = if (m.y > 1.8f) m.y - 0.32f else m.y + 1.20f
+      val dy = targetY - camYCurrent
       val dz = m.z - playerZ
-      val d = hypot(dx, dz)
+      val d = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
       if (d < bestD && StationMap.hasLineOfSight(playerX, playerZ, m.x, m.z, worldState.doors)) {
-        val dot = (dx * fwd.x + dz * fwd.z) / d.coerceAtLeast(0.01f)
-        if (dot > 0.55f || d < 2.2f) {
+        val dot = (dx * fwd.x + dy * fwd.y + dz * fwd.z) / d.coerceAtLeast(0.01f)
+        if (dot > 0.55f || d < 2.4f) {
           bestD = d
           hitTarget = m
         }
@@ -2130,12 +2225,13 @@ class NativeGameEngine(
     if (hitTarget != null) {
       hitTarget.applyTaserStun(6.0f)
       incMetric("monstersStunned", 1L)
-      particles.triggerTaserArc(startV, Vec3(hitTarget.x, 1.35f, hitTarget.z))
-      particles.emitShockwaveRing(hitTarget.x, 0.35f, hitTarget.z, 0x00e5ff, 11f)
+      val hitY = if (hitTarget.y > 1.8f) hitTarget.y - 0.32f else hitTarget.y + 1.35f
+      particles.triggerTaserArc(startV, Vec3(hitTarget.x, hitY, hitTarget.z))
+      particles.emitShockwaveRing(hitTarget.x, if (hitTarget.y > 1.8f) hitTarget.y - 0.25f else 0.35f, hitTarget.z, 0x00e5ff, 11f)
       showBanner("${hitTarget.name} yüksek voltajla şoklandı!", 2.4f)
       sendActionToNet("TASER_HIT", hitTarget.name)
     } else {
-      val endV = Vec3(startV.x + fwd.x * 4.5f, startV.y + fwd.y * 2.5f, startV.z + fwd.z * 4.5f)
+      val endV = Vec3(startV.x + fwd.x * 4.5f, startV.y + fwd.y * 4.5f, startV.z + fwd.z * 4.5f)
       particles.triggerTaserArc(startV, endV)
       showBanner("Şok atışı boşa gitti!", 1.8f)
     }
@@ -2658,7 +2754,7 @@ class NativeGameEngine(
     lookDeltaAccumY = 0f
     val lookGain = 0.0042f * config.sensitivity
     playerYaw -= dxLook * lookGain
-    playerPitch = (playerPitch - dyLook * lookGain).coerceIn(-1.24f, 1.24f)
+    playerPitch = (playerPitch - dyLook * lookGain).coerceIn(-1.38f, 1.38f)
 
     val movingInput = abs(moveX) > 0.08f || abs(moveY) > 0.08f
     val activeSprint = !launchPending && sprintWanted && !crouching && movingInput
@@ -2702,7 +2798,11 @@ class NativeGameEngine(
     val cosP = cos(playerPitch)
     cam.forward.set(-sin(playerYaw) * cosP, sin(playerPitch), -cos(playerYaw) * cosP).normalize()
     cam.right.set(cos(playerYaw), 0f, -sin(playerYaw)).normalize()
-    cam.up.set(0f, 1f, 0f)
+    cam.up.set(
+      cam.right.y * cam.forward.z - cam.right.z * cam.forward.y,
+      cam.right.z * cam.forward.x - cam.right.x * cam.forward.z,
+      cam.right.x * cam.forward.y - cam.right.y * cam.forward.x,
+    ).normalize()
     cam.fovDeg = if (activeSprint) 76f else 72f
     cam.flashlightOn = flashlightOn
     cam.flashlightIntensity = 4.2f
@@ -2904,10 +3004,11 @@ class NativeGameEngine(
     if (disposed) return
     val (hud, telemetry) = synchronized(stateLock) {
       if (disposed) return
-      val g = StationMap.worldToGrid(playerX, playerZ)
+      val gx = StationMap.worldToGridX(playerX)
+      val gz = StationMap.worldToGridZ(playerZ)
       val isHub = hubState != null
-      val roomName = if (isHub) "Merkez Asansör Lobisi" else StationMap.getRoomNameAt(g.gx, g.gz)
-      val inSafe = if (isHub) true else StationMap.isSafeZoneCell(g.gx, g.gz)
+      val roomName = if (isHub) "Merkez Asansör Lobisi" else StationMap.getRoomNameAt(gx, gz)
+      val inSafe = if (isHub) true else StationMap.isSafeZoneCell(gx, gz)
       val digitsList = discoveredDigits.map { it.toString() }
       val comp = npcSystem.activeCompanion()
       val compHud = if (!isHub && comp != null) {

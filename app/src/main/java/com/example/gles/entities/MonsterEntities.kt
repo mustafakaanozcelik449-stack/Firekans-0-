@@ -41,6 +41,7 @@ abstract class BaseMonster(
   startZ: Float,
 ) {
   var x: Float = startX
+  var y: Float = 0f
   var z: Float = startZ
   var yaw: Float = 0f
   var state: String = "PATROL"
@@ -66,11 +67,13 @@ abstract class BaseMonster(
 
   val animState = com.example.gles.core.EntityAnimState()
 
-  fun applyTaserStun(duration: Float = 4.5f) {
+  open fun applyTaserStun(duration: Float = 4.5f) {
     stunTimer = max(stunTimer, duration)
     shockTimer = max(shockTimer, duration)
     state = "STUNNED"
   }
+
+  open fun interpolateHeightRemote(dt: Float) {}
 
   fun applyNetworkState(nx: Float, nz: Float, nYaw: Float, nState: String) {
     x += (nx - x) * 0.35f
@@ -92,10 +95,22 @@ abstract class BaseMonster(
     grabActive = false
   }
 
+  // Cached BFS next-step state to avoid running BFS every frame
+  private var cachedCurGx: Int = Int.MIN_VALUE
+  private var cachedCurGz: Int = Int.MIN_VALUE
+  private var cachedTgtGx: Int = Int.MIN_VALUE
+  private var cachedTgtGz: Int = Int.MIN_VALUE
+  private var cachedNextPacked: Int = -1
+  private var bfsCooldown: Float = 0f
+
   protected fun reactToFlares(flares: List<ActiveFlarePos>, repel: Boolean): Boolean {
-    for (f in flares) {
-      val d = hypot(f.x - x, f.z - z)
-      if (repel && d < 5.2f) {
+    if (flares.isEmpty()) return false
+    for (i in 0 until flares.size) {
+      val f = flares[i]
+      val fx = f.x - x
+      val fz = f.z - z
+      val dSq = fx * fx + fz * fz
+      if (repel && dSq < 27.04f) { // 5.2f^2
         val ax = x - f.x
         val az = z - f.z
         val len = hypot(ax, az).coerceAtLeast(1e-3f)
@@ -104,7 +119,7 @@ abstract class BaseMonster(
         targetZ = z + (az / len) * 5.0f
         stateTimer = 1.6f
         return true
-      } else if (!repel && d < 12.5f && state != "CHASE") {
+      } else if (!repel && dSq < 156.25f && state != "CHASE") { // 12.5f^2
         state = "INVESTIGATE_SOUND"
         targetX = f.x
         targetZ = f.z
@@ -121,14 +136,19 @@ abstract class BaseMonster(
     doors: List<DoorEntity>?,
     onMonsterDoor: ((DoorEntity, Boolean) -> Unit)?,
   ) {
-    val curG = StationMap.worldToGrid(x, z)
-    val tgtG = StationMap.worldToGrid(targetX, targetZ)
-    val nextCell = StationMap.findNextStepBFS(curG.gx, curG.gz, tgtG.gx, tgtG.gz, doors)
-    val dest = if (nextCell != null) StationMap.gridToWorld(nextCell.gx, nextCell.gz) else WorldXZ(targetX, targetZ)
+    bfsCooldown = max(0f, bfsCooldown - dt)
 
+    var lockedDoorNearby = false
     if (doors != null) {
-      for (d in doors) {
-        if (d.openProgress < 0.72f && hypot(d.x - x, d.z - z) < 2.2f) {
+      for (i in 0 until doors.size) {
+        val d = doors[i]
+        val dxDoor = d.x - x
+        val dzDoor = d.z - z
+        val dSqDoor = dxDoor * dxDoor + dzDoor * dzDoor
+        if (!d.unlocked && dSqDoor < 64f) {
+          lockedDoorNearby = true
+        }
+        if (d.openProgress < 0.72f && dSqDoor < 4.84f) { // 2.2f^2
           if (d.unlocked) {
             onMonsterDoor?.invoke(d, false)
           } else if (d.breachCooldown <= 0f) {
@@ -141,8 +161,43 @@ abstract class BaseMonster(
       }
     }
 
-    val dx = dest.x - x
-    val dz = dest.z - z
+    val toTgtDx = targetX - x
+    val toTgtDz = targetZ - z
+    val toTgtDistSq = toTgtDx * toTgtDx + toTgtDz * toTgtDz
+
+    val destX: Float
+    val destZ: Float
+    if (toTgtDistSq < 81f && !lockedDoorNearby &&
+      StationMap.hasFastWallLos(x, z, targetX, targetZ, startPad = 0.25f, endPad = 0.25f)
+    ) {
+      destX = targetX
+      destZ = targetZ
+    } else {
+      val curGx = StationMap.worldToGridX(x)
+      val curGz = StationMap.worldToGridZ(z)
+      val tgtGx = StationMap.worldToGridX(targetX)
+      val tgtGz = StationMap.worldToGridZ(targetZ)
+      if (curGx != cachedCurGx || curGz != cachedCurGz || tgtGx != cachedTgtGx || tgtGz != cachedTgtGz || bfsCooldown <= 0f) {
+        cachedCurGx = curGx
+        cachedCurGz = curGz
+        cachedTgtGx = tgtGx
+        cachedTgtGz = tgtGz
+        cachedNextPacked = StationMap.findNextStepBfsPacked(curGx, curGz, tgtGx, tgtGz, doors)
+        bfsCooldown = 0.28f
+      }
+      if (cachedNextPacked >= 0) {
+        val nextGx = cachedNextPacked % StationMap.GRID_COLS
+        val nextGz = cachedNextPacked / StationMap.GRID_COLS
+        destX = StationMap.gridToWorldX(nextGx)
+        destZ = StationMap.gridToWorldZ(nextGz)
+      } else {
+        destX = targetX
+        destZ = targetZ
+      }
+    }
+
+    val dx = destX - x
+    val dz = destZ - z
     val len = hypot(dx, dz)
     if (len > 0.05f) {
       val step = minOf(len, speed * dt)
@@ -199,84 +254,100 @@ class YankiMonster(waypoints: List<WorldXZ>) : BaseMonster(
       return
     }
 
-    val alivePlayers = players.filter { it.alive }
-    if (alivePlayers.isEmpty()) return
+    var anyAlive = false
+    var nonSafeAlarmTarget: PlayerTargetInfo? = null
+    var mimicLureTarget: PlayerTargetInfo? = null
+    var firstDead: PlayerTargetInfo? = null
+    for (i in 0 until players.size) {
+      val p = players[i]
+      if (!p.alive) {
+        if (firstDead == null) firstDead = p
+      } else {
+        anyAlive = true
+      }
+    }
+    if (!anyAlive) return
 
     val recoiling = reactToFlares(flares, true)
     var closestTarget: PlayerTargetInfo? = null
     var closestDist = Float.MAX_VALUE
 
-    if (!recoiling) {
-      for (p in alivePlayers) {
-        val pg = StationMap.worldToGrid(p.x, p.z)
-        if (StationMap.isSafeZoneCell(pg.gx, pg.gz)) continue
-        if (p.hiding && !p.flashlightOn && p.micLevel < 0.25f) continue
+    for (i in 0 until players.size) {
+      val p = players[i]
+      if (!p.alive) continue
+      val pgx = StationMap.worldToGridX(p.x)
+      val pgz = StationMap.worldToGridZ(p.z)
+      if (StationMap.isSafeZoneCell(pgx, pgz)) continue
+      if (alarmActive && nonSafeAlarmTarget == null && !p.hiding) {
+        nonSafeAlarmTarget = p
+      }
 
-        val dist = hypot(p.x - x, p.z - z)
-        val los = dist < 21f * diffCfg.detectMult && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
-        if (dist < 1.44f && los && attackCooldown <= 0f) {
-          attackCooldown = 3.2f
-          stunTimer = 2.4f
-          onPlayerHit(p.id, name)
-          state = "PATROL"
-          stateTimer = 0f
-          return
+      val dist = hypot(p.x - x, p.z - z)
+      if (state == "PATROL" && mimicCooldown <= 0f && mimicLureTarget == null && dist in 5.0f..22.0f) {
+        mimicLureTarget = p
+      }
+
+      if (recoiling) continue
+      if (p.hiding && !p.flashlightOn && p.micLevel < 0.25f) continue
+
+      val los = dist < 21f * diffCfg.detectMult && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
+      if (dist < 1.44f && los && attackCooldown <= 0f) {
+        attackCooldown = 3.2f
+        stunTimer = 2.4f
+        onPlayerHit(p.id, name)
+        state = "PATROL"
+        stateTimer = 0f
+        return
+      }
+
+      val detectRange = (if (p.flashlightOn) 17.5f else 8.0f) * diffCfg.detectMult
+      if (los && dist < detectRange) {
+        if (dist < closestDist) {
+          closestDist = dist
+          closestTarget = p
         }
-
-        val detectRange = (if (p.flashlightOn) 17.5f else 8.0f) * diffCfg.detectMult
-        if (los && dist < detectRange) {
-          if (dist < closestDist) {
-            closestDist = dist
-            closestTarget = p
-          }
-          state = "CHASE"
+        state = "CHASE"
+        targetX = p.x
+        targetZ = p.z
+        stateTimer = 5.4f
+      } else if (state != "CHASE") {
+        val loudVoice = p.micLevel > 0.22f && dist < 18.0f * diffCfg.detectMult
+        val loudSprint = p.sprinting && dist < 13.5f * diffCfg.detectMult
+        if (loudVoice || loudSprint) {
+          state = "INVESTIGATE_SOUND"
           targetX = p.x
           targetZ = p.z
-          stateTimer = 5.4f
-        } else if (state != "CHASE") {
-          val loudVoice = p.micLevel > 0.22f && dist < 18.0f * diffCfg.detectMult
-          val loudSprint = p.sprinting && dist < 13.5f * diffCfg.detectMult
-          if (loudVoice || loudSprint) {
-            state = "INVESTIGATE_SOUND"
-            targetX = p.x
-            targetZ = p.z
-            stateTimer = 6.0f
-          } else if (p.flashlightOn && dist < 12.0f * diffCfg.detectMult && state == "PATROL") {
-            state = "STALK_LIGHT"
-            targetX = p.x
-            targetZ = p.z
-            stateTimer = 4.5f
-          }
+          stateTimer = 6.0f
+        } else if (p.flashlightOn && dist < 12.0f * diffCfg.detectMult && state == "PATROL") {
+          state = "STALK_LIGHT"
+          targetX = p.x
+          targetZ = p.z
+          stateTimer = 4.5f
         }
       }
     }
 
-    if (alarmActive && state == "PATROL") {
-      val nonSafe = alivePlayers.firstOrNull {
-        val g = StationMap.worldToGrid(it.x, it.z)
-        !StationMap.isSafeZoneCell(g.gx, g.gz) && !it.hiding
-      }
-      if (nonSafe != null) {
-        state = "INVESTIGATE_SOUND"
-        targetX = nonSafe.x
-        targetZ = nonSafe.z
-        stateTimer = 5.0f
-      }
+    if (alarmActive && state == "PATROL" && nonSafeAlarmTarget != null) {
+      state = "INVESTIGATE_SOUND"
+      targetX = nonSafeAlarmTarget.x
+      targetZ = nonSafeAlarmTarget.z
+      stateTimer = 5.0f
     }
 
-    if (state == "PATROL" && mimicCooldown <= 0f) {
-      val lure = alivePlayers.firstOrNull {
-        val d = hypot(it.x - x, it.z - z)
-        val g = StationMap.worldToGrid(it.x, it.z)
-        !StationMap.isSafeZoneCell(g.gx, g.gz) && d in 5.0f..22.0f
+    if (state == "PATROL" && mimicCooldown <= 0f && mimicLureTarget != null) {
+      var otherAlive: PlayerTargetInfo? = null
+      for (i in 0 until players.size) {
+        val cand = players[i]
+        if (cand.id != mimicLureTarget.id) {
+          otherAlive = cand
+          break
+        }
       }
-      if (lure != null) {
-        val mimicSrc = players.firstOrNull { !it.alive } ?: players.firstOrNull { it.id != lure.id } ?: lure
-        state = "MIMIC_LURE"
-        stateTimer = 3.0f
-        mimicCooldown = 16f + (abs(sin(x + z)) * 8f)
-        onMimicTrigger?.invoke(mimicSrc.name)
-      }
+      val mimicSrc = firstDead ?: otherAlive ?: mimicLureTarget
+      state = "MIMIC_LURE"
+      stateTimer = 3.0f
+      mimicCooldown = 16f + (abs(sin(x + z)) * 8f)
+      onMimicTrigger?.invoke(mimicSrc.name)
     }
 
     if (state != "PATROL" && stateTimer <= 0f) state = "PATROL"
@@ -334,20 +405,33 @@ class GolgeStalker(waypoints: List<WorldXZ>) : BaseMonster(
       if (stunTimer <= 0f && state == "STUNNED") state = "PATROL"
       return
     }
-    val alivePlayers = players.filter { it.alive }
-    if (alivePlayers.isEmpty()) return
+    var anyAlive = false
+    for (i in 0 until players.size) {
+      if (players[i].alive) {
+        anyAlive = true
+        break
+      }
+    }
+    if (!anyAlive) return
 
     reactToFlares(flares, false)
     var closestTarget: PlayerTargetInfo? = null
     var closestDist = Float.MAX_VALUE
+    var nonSafeAlarmTarget: PlayerTargetInfo? = null
 
-    for (p in alivePlayers) {
-      val pg = StationMap.worldToGrid(p.x, p.z)
-      if (StationMap.isSafeZoneCell(pg.gx, pg.gz)) continue
+    for (i in 0 until players.size) {
+      val p = players[i]
+      if (!p.alive) continue
+      val pgx = StationMap.worldToGridX(p.x)
+      val pgz = StationMap.worldToGridZ(p.z)
+      if (StationMap.isSafeZoneCell(pgx, pgz)) continue
+      if (alarmActive && nonSafeAlarmTarget == null && !p.hiding) {
+        nonSafeAlarmTarget = p
+      }
       if (p.hiding && p.micLevel < 0.28f) continue
 
       val dist = hypot(p.x - x, p.z - z)
-      val los = StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
+      val los = dist < 24f && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
       if (dist < 1.38f && los && attackCooldown <= 0f) {
         attackCooldown = 3.2f
         stunTimer = 2.6f
@@ -368,17 +452,11 @@ class GolgeStalker(waypoints: List<WorldXZ>) : BaseMonster(
       }
     }
 
-    if (alarmActive && state == "PATROL") {
-      val nonSafe = alivePlayers.firstOrNull {
-        val g = StationMap.worldToGrid(it.x, it.z)
-        !StationMap.isSafeZoneCell(g.gx, g.gz) && !it.hiding
-      }
-      if (nonSafe != null) {
-        state = "CHASE"
-        targetX = nonSafe.x
-        targetZ = nonSafe.z
-        stateTimer = 4.5f
-      }
+    if (alarmActive && state == "PATROL" && nonSafeAlarmTarget != null) {
+      state = "CHASE"
+      targetX = nonSafeAlarmTarget.x
+      targetZ = nonSafeAlarmTarget.z
+      stateTimer = 4.5f
     }
 
     if (state != "PATROL" && stateTimer <= 0f) state = "PATROL"
@@ -446,50 +524,56 @@ class SurungenMonster(waypoints: List<WorldXZ>) : BaseMonster(
       if (stunTimer <= 0f && state == "STUNNED") state = "PATROL"
       return
     }
-    val alivePlayers = players.filter { it.alive }
-    if (alivePlayers.isEmpty()) return
+    var anyAlive = false
+    for (i in 0 until players.size) {
+      if (players[i].alive) {
+        anyAlive = true
+        break
+      }
+    }
+    if (!anyAlive) return
 
     val recoiling = reactToFlares(flares, true)
     var closestTarget: PlayerTargetInfo? = null
     var closestDist = Float.MAX_VALUE
+    var nonSafeAlarmTarget: PlayerTargetInfo? = null
 
-    if (!recoiling) {
-      for (p in alivePlayers) {
-        val pg = StationMap.worldToGrid(p.x, p.z)
-        if (StationMap.isSafeZoneCell(pg.gx, pg.gz)) continue
-        if (p.hiding && !p.flashlightOn) continue
-        val dist = hypot(p.x - x, p.z - z)
-        val los = dist < 17f * diffCfg.detectMult && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
-        if (dist < 1.32f && los && attackCooldown <= 0f) {
-          attackCooldown = 2.6f
-          stunTimer = 2.0f
-          onPlayerHit(p.id, name)
-          state = "PATROL"
-          return
-        }
-        val detectRange = (if (p.flashlightOn) 14.5f else 8.5f) * diffCfg.detectMult
-        if (los && dist < detectRange && dist < closestDist) {
-          closestDist = dist
-          closestTarget = p
-          state = "CHASE"
-          targetX = p.x
-          targetZ = p.z
-          stateTimer = 4.6f
-        }
+    for (i in 0 until players.size) {
+      val p = players[i]
+      if (!p.alive) continue
+      val pgx = StationMap.worldToGridX(p.x)
+      val pgz = StationMap.worldToGridZ(p.z)
+      if (StationMap.isSafeZoneCell(pgx, pgz)) continue
+      if (alarmActive && nonSafeAlarmTarget == null && !p.hiding) {
+        nonSafeAlarmTarget = p
+      }
+      if (recoiling) continue
+      if (p.hiding && !p.flashlightOn) continue
+      val dist = hypot(p.x - x, p.z - z)
+      val los = dist < 17f * diffCfg.detectMult && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
+      if (dist < 1.32f && los && attackCooldown <= 0f) {
+        attackCooldown = 2.6f
+        stunTimer = 2.0f
+        onPlayerHit(p.id, name)
+        state = "PATROL"
+        return
+      }
+      val detectRange = (if (p.flashlightOn) 14.5f else 8.5f) * diffCfg.detectMult
+      if (los && dist < detectRange && dist < closestDist) {
+        closestDist = dist
+        closestTarget = p
+        state = "CHASE"
+        targetX = p.x
+        targetZ = p.z
+        stateTimer = 4.6f
       }
     }
 
-    if (alarmActive && state == "PATROL") {
-      val nonSafe = alivePlayers.firstOrNull {
-        val g = StationMap.worldToGrid(it.x, it.z)
-        !StationMap.isSafeZoneCell(g.gx, g.gz) && !it.hiding
-      }
-      if (nonSafe != null) {
-        state = "CHASE"
-        targetX = nonSafe.x
-        targetZ = nonSafe.z
-        stateTimer = 4.0f
-      }
+    if (alarmActive && state == "PATROL" && nonSafeAlarmTarget != null) {
+      state = "CHASE"
+      targetX = nonSafeAlarmTarget.x
+      targetZ = nonSafeAlarmTarget.z
+      stateTimer = 4.0f
     }
 
     if (state != "PATROL" && stateTimer <= 0f) state = "PATROL"
@@ -543,16 +627,29 @@ class NobetciMonster(waypoints: List<WorldXZ>) : BaseMonster(
       if (stunTimer <= 0f && state == "STUNNED") state = "PATROL"
       return
     }
-    val alivePlayers = players.filter { it.alive }
-    if (alivePlayers.isEmpty()) return
+    var anyAlive = false
+    for (i in 0 until players.size) {
+      if (players[i].alive) {
+        anyAlive = true
+        break
+      }
+    }
+    if (!anyAlive) return
 
     reactToFlares(flares, false)
     var closestTarget: PlayerTargetInfo? = null
     var closestDist = Float.MAX_VALUE
+    var nonSafeAlarmTarget: PlayerTargetInfo? = null
 
-    for (p in alivePlayers) {
-      val pg = StationMap.worldToGrid(p.x, p.z)
-      if (StationMap.isSafeZoneCell(pg.gx, pg.gz)) continue
+    for (i in 0 until players.size) {
+      val p = players[i]
+      if (!p.alive) continue
+      val pgx = StationMap.worldToGridX(p.x)
+      val pgz = StationMap.worldToGridZ(p.z)
+      if (StationMap.isSafeZoneCell(pgx, pgz)) continue
+      if (alarmActive && nonSafeAlarmTarget == null && !p.hiding) {
+        nonSafeAlarmTarget = p
+      }
       if (p.hiding && !p.flashlightOn) continue
       val dist = hypot(p.x - x, p.z - z)
       val los = dist < 18f * diffCfg.detectMult && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
@@ -577,17 +674,11 @@ class NobetciMonster(waypoints: List<WorldXZ>) : BaseMonster(
       }
     }
 
-    if (alarmActive && state == "PATROL") {
-      val nonSafe = alivePlayers.firstOrNull {
-        val g = StationMap.worldToGrid(it.x, it.z)
-        !StationMap.isSafeZoneCell(g.gx, g.gz) && !it.hiding
-      }
-      if (nonSafe != null) {
-        state = "INVESTIGATE_SOUND"
-        targetX = nonSafe.x
-        targetZ = nonSafe.z
-        stateTimer = 5.0f
-      }
+    if (alarmActive && state == "PATROL" && nonSafeAlarmTarget != null) {
+      state = "INVESTIGATE_SOUND"
+      targetX = nonSafeAlarmTarget.x
+      targetZ = nonSafeAlarmTarget.z
+      stateTimer = 5.0f
     }
 
     if (state != "PATROL" && stateTimer <= 0f) state = "PATROL"
@@ -616,13 +707,240 @@ class NobetciMonster(waypoints: List<WorldXZ>) : BaseMonster(
   }
 }
 
+class TavanAvcisiMonster(waypoints: List<WorldXZ>) : BaseMonster(
+  name = "TAVAN-11",
+  waypoints = waypoints,
+  startX = (waypoints.getOrNull(0) ?: StationMap.gridToWorld(10.5f, 8.5f)).x,
+  startZ = (waypoints.getOrNull(0) ?: StationMap.gridToWorld(10.5f, 8.5f)).z,
+) {
+  companion object {
+    const val CEILING_Y = StationMap.WALL_HEIGHT - 0.14f
+  }
+
+  var ceilingDropBurstPending: Boolean = false
+  var stalkTelegraphTimer: Float = 0f
+  var flinchCooldown: Float = 0f
+  private var dropTargetX: Float = x
+  private var dropTargetZ: Float = z
+
+  init {
+    y = CEILING_Y
+    state = "CEILING_PATROL"
+  }
+
+  fun applyFlashlightDeterrent(uvMode: Boolean, fromX: Float, fromZ: Float): Boolean {
+    if (y < 2.2f || flinchCooldown > 0f || stunTimer > 0f) return false
+    if (state == "CEILING_DROP" || state == "CEILING_RETREAT") return false
+    flinchCooldown = if (uvMode) 3.4f else 2.2f
+    val ax = x - fromX
+    val az = z - fromZ
+    val len = hypot(ax, az).coerceAtLeast(1e-3f)
+    if (uvMode) {
+      state = "CEILING_RETREAT"
+      stateTimer = 3.2f
+      targetX = x + (ax / len) * 6.0f
+      targetZ = z + (az / len) * 6.0f
+      return true
+    } else if (state == "CEILING_STALK") {
+      // Bright upward flashlight briefly delays ambush drop
+      stalkTelegraphTimer = max(stalkTelegraphTimer, 0.85f)
+      return true
+    }
+    return false
+  }
+
+  override fun interpolateHeightRemote(dt: Float) {
+    val tgtY = when (state) {
+      "CEILING_PATROL", "CEILING_STALK", "CEILING_RETREAT", "CEILING_CLIMB" -> CEILING_Y
+      else -> 0f
+    }
+    val speed = if (state == "CEILING_DROP" || state == "STUNNED") 11.5f else 4.2f
+    if (y < tgtY) {
+      y = minOf(tgtY, y + speed * dt)
+    } else if (y > tgtY) {
+      y = max(tgtY, y - speed * dt)
+    }
+  }
+
+  override fun updateHost(
+    dt: Float,
+    players: List<PlayerTargetInfo>,
+    alarmActive: Boolean,
+    doors: List<DoorEntity>?,
+    flares: List<ActiveFlarePos>,
+    diffCfg: DifficultyTuning,
+    onPlayerHit: (String, String) -> Unit,
+    onMimicTrigger: ((String) -> Unit)?,
+    onMonsterDoor: ((DoorEntity, Boolean) -> Unit)?,
+  ) {
+    stateTimer = max(0f, stateTimer - dt)
+    attackCooldown = max(0f, attackCooldown - dt)
+    shockTimer = max(0f, shockTimer - dt)
+    flinchCooldown = max(0f, flinchCooldown - dt)
+
+    if (stunTimer > 0f) {
+      stunTimer = max(0f, stunTimer - dt)
+      if (y > 0f) {
+        y = max(0f, y - 10.8f * dt)
+        if (y <= 0.01f) {
+          y = 0f
+          ceilingDropBurstPending = true
+        }
+      }
+      if (stunTimer <= 0f && state == "STUNNED") {
+        state = "CEILING_CLIMB"
+        stateTimer = 2.5f
+      }
+      return
+    }
+
+    var anyAlive = false
+    for (i in 0 until players.size) {
+      if (players[i].alive) {
+        anyAlive = true
+        break
+      }
+    }
+    if (!anyAlive) return
+
+    val recoiling = reactToFlares(flares, true)
+    if (recoiling) {
+      if (y > 2.0f) {
+        state = "CEILING_RETREAT"
+        stateTimer = 2.6f
+      }
+    }
+
+    if (state == "CEILING_DROP") {
+      y = max(0f, y - 12.0f * dt)
+      x += (dropTargetX - x) * minOf(1f, dt * 4.5f)
+      z += (dropTargetZ - z) * minOf(1f, dt * 4.5f)
+      if (y <= 0.01f) {
+        y = 0f
+        ceilingDropBurstPending = true
+        state = "CHASE"
+        stateTimer = 6.8f
+      }
+      return
+    }
+
+    if (state == "CEILING_CLIMB") {
+      y = minOf(CEILING_Y, y + 3.8f * dt)
+      if (y >= CEILING_Y - 0.02f) {
+        y = CEILING_Y
+        state = "CEILING_PATROL"
+      }
+      return
+    }
+
+    var closestTarget: PlayerTargetInfo? = null
+    var closestDist = Float.MAX_VALUE
+    var nonSafeAlarmTarget: PlayerTargetInfo? = null
+
+    for (i in 0 until players.size) {
+      val p = players[i]
+      if (!p.alive) continue
+      val pgx = StationMap.worldToGridX(p.x)
+      val pgz = StationMap.worldToGridZ(p.z)
+      if (StationMap.isSafeZoneCell(pgx, pgz)) continue
+      if (alarmActive && nonSafeAlarmTarget == null && !p.hiding) {
+        nonSafeAlarmTarget = p
+      }
+      if (recoiling || state == "CEILING_RETREAT") continue
+      if (p.hiding && !p.flashlightOn && p.micLevel < 0.25f) continue
+
+      val dist = hypot(p.x - x, p.z - z)
+      val los = dist < 19f * diffCfg.detectMult && StationMap.hasLineOfSight(x, z, p.x, p.z, doors)
+
+      // Attack only when on the ground/low lunge height
+      if (y < 1.2f && dist < 1.44f && los && attackCooldown <= 0f) {
+        attackCooldown = 3.2f
+        stunTimer = 1.6f
+        onPlayerHit(p.id, name)
+        state = "CEILING_CLIMB"
+        stateTimer = 2.2f
+        return
+      }
+
+      val detectRange = (if (p.flashlightOn || p.sprinting) 15.5f else 9.0f) * diffCfg.detectMult
+      if (los && dist < detectRange && dist < closestDist) {
+        closestDist = dist
+        closestTarget = p
+      }
+    }
+
+    if (state != "CEILING_RETREAT" && state != "FLARE_RECOIL") {
+      if (closestTarget != null) {
+        targetX = closestTarget.x
+        targetZ = closestTarget.z
+        if (y > 2.2f) {
+          if (state != "CEILING_STALK") {
+            state = "CEILING_STALK"
+            stalkTelegraphTimer = 1.15f
+          }
+          stateTimer = 4.8f
+          stalkTelegraphTimer = max(0f, stalkTelegraphTimer - dt)
+          if (closestDist < 2.45f && stalkTelegraphTimer <= 0f && attackCooldown <= 0f) {
+            state = "CEILING_DROP"
+            dropTargetX = closestTarget.x
+            dropTargetZ = closestTarget.z
+            return
+          }
+        } else {
+          state = "CHASE"
+          stateTimer = 5.5f
+        }
+      } else if (alarmActive && (state == "CEILING_PATROL" || state == "PATROL") && nonSafeAlarmTarget != null) {
+        state = if (y > 2.2f) "CEILING_STALK" else "CHASE"
+        targetX = nonSafeAlarmTarget.x
+        targetZ = nonSafeAlarmTarget.z
+        stateTimer = 4.6f
+        stalkTelegraphTimer = 1.1f
+      } else if (stateTimer <= 0f) {
+        if (y < 2.2f) {
+          state = "CEILING_CLIMB"
+          stateTimer = 2.4f
+          return
+        } else {
+          state = "CEILING_PATROL"
+        }
+      }
+    } else if (stateTimer <= 0f) {
+      state = if (y > 2.2f) "CEILING_PATROL" else "CEILING_CLIMB"
+    }
+
+    if (state == "CEILING_PATROL" || state == "PATROL") {
+      if (y < CEILING_Y) y = minOf(CEILING_Y, y + 3.5f * dt)
+      val wp = waypoints[waypointIndex]
+      targetX = wp.x
+      targetZ = wp.z
+      if (hypot(targetX - x, targetZ - z) < 1.0f) {
+        waypointIndex = (waypointIndex + 1) % waypoints.size
+      }
+    }
+
+    val baseSpeed = when (state) {
+      "CHASE" -> 4.65f
+      "CEILING_RETREAT", "FLARE_RECOIL" -> 4.25f
+      "CEILING_STALK" -> 3.85f
+      else -> 2.75f
+    }
+    stepToward(baseSpeed * diffCfg.speedMult, dt, doors, onMonsterDoor)
+  }
+
+  override fun drawOpaque(renderer: StationWorldRenderer, assets: MonsterGpuAssets, t: Float) {
+    MonsterModelRenderer.drawTavan(this, renderer, assets, t)
+  }
+}
+
 class MonsterSystem(worldState: StationWorldState) {
   val yanki = YankiMonster(worldState.patrolWaypoints)
   val golge = GolgeStalker(worldState.stalkerWaypoints)
   val surungen = SurungenMonster(worldState.crawlerWaypoints)
   val nobetci = NobetciMonster(worldState.enforcerWaypoints)
+  val tavan = TavanAvcisiMonster(worldState.ceilingWaypoints)
 
-  val all: List<BaseMonster> = listOf(yanki, golge, surungen, nobetci)
+  val all: List<BaseMonster> = listOf(yanki, golge, surungen, nobetci, tavan)
   var assets: MonsterGpuAssets? = null
     private set
 
@@ -680,34 +998,39 @@ class MonsterSystem(worldState: StationWorldState) {
       val c = com.example.gles.core.Color3.fromHex(m.auraColorHex)
       val mx = if (m.grabActive) m.grabX else m.x
       val mz = if (m.grabActive) m.grabZ else m.z
-      val my = if (m.grabActive) m.grabY + m.auraHeight else m.auraHeight
+      val my = if (m.grabActive) m.grabY + m.auraHeight else m.y + m.auraHeight
       outLights.add(DynamicPointLight(mx, my, mz, c.r, c.g, c.b, m.auraIntensity, m.auraRange))
     }
   }
 
   fun drawOpaque(renderer: StationWorldRenderer, timeSec: Float) {
     val a = assets ?: return
-    for (m in all) {
+    for (i in 0 until all.size) {
+      val m = all[i]
       val mx = if (m.grabActive) m.grabX else m.x
       val mz = if (m.grabActive) m.grabZ else m.z
-      if (!m.grabActive && !renderer.isVisibleNow(mx, mz, maxDistSq = 950f)) continue
+      if (!m.grabActive && !renderer.isVisibleNow(mx, mz, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) continue
       m.drawOpaque(renderer, a, timeSec)
     }
   }
 
   fun drawTransparent(renderer: StationWorldRenderer, timeSec: Float) {
     val a = assets ?: return
-    for (m in all) {
+    for (i in 0 until all.size) {
+      val m = all[i]
       val mx = if (m.grabActive) m.grabX else m.x
       val mz = if (m.grabActive) m.grabZ else m.z
-      if (!m.grabActive && !renderer.isVisibleNow(mx, mz, maxDistSq = 950f)) continue
+      if (!m.grabActive && !renderer.isVisibleNow(mx, mz, maxDistSq = 950f, marginCos = -0.22f, cullByWalls = true)) continue
       if (!m.grabActive) {
-        val (sx, sz) = when (m) {
+        val hFrac = (m.y / TavanAvcisiMonster.CEILING_Y).coerceIn(0f, 1f)
+        val (baseSx, baseSz) = when (m) {
           is SurungenMonster -> 1.45f to 1.85f
+          is TavanAvcisiMonster -> (1.60f - hFrac * 0.45f) to (1.95f - hFrac * 0.55f)
           is NobetciMonster -> 1.65f to 1.65f
           else -> 1.25f to 1.25f
         }
-        renderer.drawContactShadow(mx, mz, sx, sz, 0.64f)
+        val shadowAlpha = if (m is TavanAvcisiMonster) (0.64f - hFrac * 0.24f) else 0.64f
+        renderer.drawContactShadow(mx, mz, baseSx, baseSz, shadowAlpha)
       }
       m.drawTransparent(renderer, a, timeSec)
     }
