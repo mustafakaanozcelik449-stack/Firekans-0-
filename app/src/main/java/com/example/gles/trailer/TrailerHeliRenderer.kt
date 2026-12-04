@@ -18,10 +18,43 @@ import kotlin.math.sin
  */
 class TrailerHeliRenderer(meshes: MeshRegistry) {
 
+  class HeliFlightPose {
+    var x: Float = PAD_X
+    var y: Float = 1.24f
+    var z: Float = PAD_Z
+    var yaw: Float = -0.34f
+    var pitch: Float = 0f
+    var roll: Float = 0f
+    var rotorAngle: Float = 0f
+    var searchYaw: Float = 0f
+    var searchPitch: Float = 0.45f
+  }
+
   companion object {
     const val PAD_X = 0f
     const val PAD_Y = 0.08f
     const val PAD_Z = 39.5f
+
+    fun computeEscapePose(uRaw: Float, timeSec: Float, out: HeliFlightPose) {
+      val u = uRaw.coerceIn(0f, 1f)
+      val liftU = ((u - 0.12f) / 0.88f).coerceIn(0f, 1f)
+      val flyU = ((u - 0.28f) / 0.72f).coerceIn(0f, 1f)
+      val flyEase = flyU * flyU
+      val smoothFly = flyU * flyU * (3f - 2f * flyU)
+      // 1 - (1 - liftU)^1.65 without pow import
+      val inv = 1f - liftU
+      val climbCurve = 1f - inv * kotlin.math.sqrt(inv)
+
+      out.x = PAD_X - 16.5f * flyEase
+      out.y = 1.24f + 14.5f * climbCurve
+      out.z = PAD_Z + 29.0f * flyEase
+      out.yaw = GlMath.lerp(-0.34f, -0.68f, smoothFly)
+      out.pitch = -0.22f * smoothFly
+      out.roll = -0.26f * sin(flyU * PI.toFloat() * 0.85f)
+      out.rotorAngle = timeSec * 28f
+      out.searchYaw = sin(timeSec * 1.9f) * 0.45f
+      out.searchPitch = GlMath.lerp(0.45f, 0.22f, flyU)
+    }
   }
 
   private val boxMesh: GpuMesh = meshes.track(MeshBuilders.createBox(1f, 1f, 1f))

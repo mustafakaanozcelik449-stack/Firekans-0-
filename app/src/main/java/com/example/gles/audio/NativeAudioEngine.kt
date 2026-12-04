@@ -1529,12 +1529,18 @@ class NativeAudioEngine {
         addTone(0f, 0.14f, OscType.TRIANGLE, 280f, 52f, 0.62f, 0.002f, 0.005f)
         addTone(0.06f, 0.55f, OscType.SAWTOOTH, 60f, 120f, 0.34f, 0.002f, 0.12f, expFreq = false)
       }.buf
-      map[ClipId.ESCAPE_HELI] = SynthCanvas(sr, 2.35f).apply {
-        for (i in 0 until 11) {
-          addTone(i * 0.18f, 0.13f, OscType.SINE, 72f, 34f, 0.26f + i * 0.03f, 0.002f, 0.008f)
+      map[ClipId.ESCAPE_HELI] = SynthCanvas(sr, 5.5f).apply {
+        addTone(0f, 5.3f, OscType.SAWTOOTH, 155f, 410f, 0.14f, 0.25f, 1.4f, expFreq = false, bandpassFreq = 320f, bandpassQ = 0.8f)
+        var rt = 0f
+        while (rt < 5.35f) {
+          val k = (rt / 5.35f).coerceIn(0f, 1f)
+          val g = if (k < 0.72f) 0.24f + k * 0.16f else 0.36f * (1f - (k - 0.72f) / 0.28f)
+          addTone(rt, 0.055f, OscType.TRIANGLE, 68f - k * 12f, 32f, g, 0.002f, 0.032f)
+          addNoise(rt, 0.045f, 0.06f, g * 0.72f, 0.002f, 0.028f, 460f - k * 140f, 460f - k * 140f, 1.0f)
+          rt += 0.068f
         }
         for (f in floatArrayOf(220f, 277.18f, 329.63f)) {
-          addTone(0.25f, 2.0f, OscType.TRIANGLE, f, f, 0.20f, 0.002f, 0.68f, expFreq = false)
+          addTone(0.45f, 4.6f, OscType.TRIANGLE, f, f, 0.16f, 0.25f, 1.8f, expFreq = false)
         }
       }.buf
 

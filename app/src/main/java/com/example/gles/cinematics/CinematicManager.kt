@@ -17,6 +17,7 @@ import com.example.gles.entities.MonsterSystem
 import com.example.gles.entities.NpcSystem
 import com.example.gles.entities.ParticleEffectsManager
 import com.example.gles.entities.StationNpc
+import com.example.gles.trailer.TrailerHeliRenderer
 import com.example.gles.world.CameraRenderState
 import com.example.gles.world.DoorEntity
 import com.example.gles.world.DynamicPointLight
@@ -329,11 +330,19 @@ class CinematicManager {
   private var onNpcTalkLine: ((StationNpc, String) -> Unit)? = null
   private var onSoundCue: ((String) -> Unit)? = null
 
+  private val escapeHeliPose = TrailerHeliRenderer.HeliFlightPose()
+
   var arrivalDiorama: ArrivalDiorama? = null
     private set
 
   val isActive: Boolean
     get() = type != CinematicType.NONE
+
+  val isEscapeVictory: Boolean
+    get() = type == CinematicType.ESCAPE_VICTORY
+
+  val escapeProgress: Float
+    get() = if (type == CinematicType.ESCAPE_VICTORY) (elapsed / max(0.2f, duration)).coerceIn(0f, 1f) else 0f
 
   fun currentNpc(): StationNpc? = activeNpc
 
@@ -682,18 +691,27 @@ class CinematicManager {
       }
       CinematicType.ESCAPE_VICTORY -> {
         val u = (elapsed / max(0.2f, duration)).coerceIn(0f, 1f)
-        val smooth = u * u * (3f - 2f * u)
-        val cx = GlMath.lerp(camStartX, camTargetX, smooth * 0.65f)
-        val cy = GlMath.lerp(1.62f, 2.75f, smooth)
-        val cz = GlMath.lerp(camStartZ, camTargetZ, smooth * 0.72f)
+        TrailerHeliRenderer.computeEscapePose(u, tSec, escapeHeliPose)
+        val flyU = ((u - 0.28f) / 0.72f).coerceIn(0f, 1f)
+        val blendRaw = ((u - 0.14f) / 0.46f).coerceIn(0f, 1f)
+        val chaseBlend = blendRaw * blendRaw * (3f - 2f * blendRaw)
+
+        val cam0X = 7.4f; val cam0Y = 1.65f; val cam0Z = 33.4f
+        val cam1X = escapeHeliPose.x + 7.2f
+        val cam1Y = escapeHeliPose.y + 1.4f
+        val cam1Z = escapeHeliPose.z - 9.8f
+
+        val cx = GlMath.lerp(cam0X, cam1X, chaseBlend)
+        val cy = GlMath.lerp(cam0Y, cam1Y, chaseBlend)
+        val cz = GlMath.lerp(cam0Z, cam1Z, chaseBlend)
+        val lx = GlMath.lerp(TrailerHeliRenderer.PAD_X, escapeHeliPose.x - 1.5f * flyU, chaseBlend)
+        val ly = GlMath.lerp(2.05f, escapeHeliPose.y - 0.85f, chaseBlend)
+        val lz = GlMath.lerp(TrailerHeliRenderer.PAD_Z, escapeHeliPose.z + 2.2f, chaseBlend)
+
         outCam.pos.set(cx, cy, cz)
-        outCam.forward.set(
-          camTargetX - cx,
-          GlMath.lerp(1.85f, 4.10f, smooth) - cy,
-          (camTargetZ + 2.4f) - cz,
-        ).normalize()
+        outCam.forward.set(lx - cx, ly - cy, lz - cz).normalize()
         setRightAndOrthoUp(outCam)
-        outCam.fovDeg = GlMath.lerp(72f, 84f, smooth)
+        outCam.fovDeg = GlMath.lerp(66f, 74f, flyU)
         return true
       }
       CinematicType.GRAB_STRUGGLE, CinematicType.GRAB_KILL -> {

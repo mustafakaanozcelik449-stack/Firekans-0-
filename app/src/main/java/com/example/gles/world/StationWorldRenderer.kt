@@ -1514,6 +1514,10 @@ class BunkerGlRenderer(
   private val hubRenderer: ElevatorHubRenderer? = if (hubState != null) ElevatorHubRenderer(hubState, worldRenderer) else null
   val camera = CameraRenderState()
 
+  @Volatile var farPlane: Float = 64f
+  @Volatile var fogDensityOverride: Float? = null
+  @Volatile var ambientScale: Float = 1f
+
   private var surfaceW = 1280
   private var surfaceH = 720
   private var lastNanos = System.nanoTime()
@@ -1610,6 +1614,9 @@ class BunkerGlRenderer(
           cam = camera,
           settings = graphicsSettings,
           extraPointLights = frameExtraLights,
+          farPlane = farPlane,
+          fogDensityOverride = fogDensityOverride,
+          ambientScale = ambientScale,
           onDrawExtraOpaque = onDrawExtraOpaque,
           onDrawExtraTransparent = onDrawExtraTransparent,
         )

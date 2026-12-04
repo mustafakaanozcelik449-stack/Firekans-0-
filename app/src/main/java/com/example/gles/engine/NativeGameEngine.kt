@@ -26,6 +26,7 @@ import com.example.gles.network.MultiplayerTransport
 import com.example.gles.network.NativeNetworkCallbacks
 import com.example.gles.network.NativeNetworkStatus
 import com.example.gles.network.NativeP2PMultiplayer
+import com.example.gles.trailer.TrailerHeliRenderer
 import com.example.gles.world.BunkerGlRenderer
 import com.example.gles.world.DoorEntity
 import com.example.gles.world.DynamicPointLight
@@ -93,6 +94,9 @@ class NativeGameEngine(
   private val cinematics = CinematicManager()
   private val viewModel = FirstPersonViewModelRenderer()
   private val remoteRenderer = RemotePlayerGlRenderer()
+  private var escapeHeliRenderer: TrailerHeliRenderer? = null
+  private val escapeHeliPose = TrailerHeliRenderer.HeliFlightPose()
+  private var lastEscapeHeliSmokeT = -1f
 
   private val chaosSink = object : ChaosEffectSink {
     override fun onChaosBanner(text: String, durationSec: Float) {
@@ -472,6 +476,7 @@ class NativeGameEngine(
     guardInspected = false
     elapsedSec = 0f
     gameEnded = false
+    lastEscapeHeliSmokeT = -1f
     keypadOpen = false
     inventoryOpen = false
 
@@ -538,11 +543,14 @@ class NativeGameEngine(
           npcSystem.initGl(renderer)
           particles.initGl(renderer)
           viewModel.initGl(renderer)
+          escapeHeliRenderer = TrailerHeliRenderer(renderer.meshes)
           if (!emittersRegistered) {
             emittersRegistered = true
             for (sv in worldState.steamVentCoords) particles.registerSteamVent(sv.x, sv.y, sv.z, sv.colorHex)
             for (sp in worldState.sparkCoords) particles.registerSparkSource(sp.x, sp.y, sp.z, sp.colorHex)
           }
+        } else {
+          escapeHeliRenderer = null
         }
       }
     }
@@ -566,6 +574,20 @@ class NativeGameEngine(
         } else {
           val arrival = cinematics.arrivalDiorama
           arrival?.drawOpaque(wr)
+          if (cinematics.isEscapeVictory || worldState.airlockOpen) {
+            escapeHeliRenderer?.drawOpaque(
+              wr,
+              escapeHeliPose.x,
+              escapeHeliPose.y,
+              escapeHeliPose.z,
+              escapeHeliPose.yaw,
+              escapeHeliPose.pitch,
+              escapeHeliPose.roll,
+              escapeHeliPose.rotorAngle,
+              escapeHeliPose.searchYaw,
+              totalSimTimeSec,
+            )
+          }
           monsters.drawOpaque(wr, totalSimTimeSec)
           npcSystem.drawOpaque(wr, totalSimTimeSec)
           if (chaosSystem.enabled) {
@@ -607,6 +629,19 @@ class NativeGameEngine(
           remoteRenderer.drawTransparent(wr, remotes.values, camPos.x, camPos.z)
         } else {
           cinematics.arrivalDiorama?.drawTransparent(wr)
+          if (cinematics.isEscapeVictory || worldState.airlockOpen) {
+            escapeHeliRenderer?.drawTransparent(
+              wr,
+              escapeHeliPose.x,
+              escapeHeliPose.y,
+              escapeHeliPose.z,
+              escapeHeliPose.yaw,
+              escapeHeliPose.pitch,
+              escapeHeliPose.roll,
+              escapeHeliPose.searchYaw,
+              escapeHeliPose.searchPitch,
+            )
+          }
           monsters.drawTransparent(wr, totalSimTimeSec)
           npcSystem.drawTransparent(wr)
           particles.drawTransparent(wr, camPos)
@@ -1054,19 +1089,71 @@ class NativeGameEngine(
     // Update Multiplayer Remotes & Network Sync
     updateMultiplayerSync(nowMs, dt)
 
+    // Escape helicopter finale camera/outdoor visibility/rotor-wash & idle pad state
+    if (cinematics.isEscapeVictory) {
+      val escCam = renderer.camera
+      cinematics.applyCameraOverride(totalSimTimeSec, escCam)
+      escCam.flashlightOn = false
+      renderer.farPlane = 140f
+      renderer.fogDensityOverride = 0.017f
+      renderer.ambientScale = 2.5f
+
+      val uEsc = cinematics.escapeProgress
+      TrailerHeliRenderer.computeEscapePose(uEsc, totalSimTimeSec, escapeHeliPose)
+      if (totalSimTimeSec - lastEscapeHeliSmokeT >= 0.14f) {
+        lastEscapeHeliSmokeT = totalSimTimeSec
+        if (uEsc < 0.36f) {
+          particles.emitSmoke(
+            TrailerHeliRenderer.PAD_X + (Random.nextFloat() - 0.5f) * 3.8f,
+            0.25f,
+            TrailerHeliRenderer.PAD_Z + (Random.nextFloat() - 0.5f) * 3.8f,
+            0xc8d8e0,
+            size = 1.05f,
+            vy = 1.25f,
+          )
+        } else {
+          particles.emitSparks(
+            escapeHeliPose.x,
+            escapeHeliPose.y + 0.6f,
+            escapeHeliPose.z - 1.5f,
+            0xff9800,
+            4,
+            0.75f,
+          )
+        }
+      }
+    } else {
+      renderer.farPlane = 64f
+      renderer.fogDensityOverride = null
+      renderer.ambientScale = 1f
+      if (worldState.airlockOpen) {
+        TrailerHeliRenderer.computeEscapePose(0f, totalSimTimeSec, escapeHeliPose)
+      }
+    }
+
     // Sync Audio Listener & Adaptive Music
     val cam = renderer.camera
     audio.updateListener(cam.pos.x, cam.pos.y, cam.pos.z, cam.forward.x, cam.forward.z)
     audio.updateAdaptiveMusic(nowMs, prevMonsterDist, wasInChase, worldState.serverActive)
     network.updateListenerPosition(cam.pos.x, cam.pos.z)
 
-    // Add dynamic lights for Arrival diorama, Monsters, NPCs, Chaos, Particles
+    // Add dynamic lights for Arrival diorama, Escape Helicopter, Monsters, NPCs, Chaos, Particles
     cinematics.arrivalDiorama?.let { diorama ->
       renderer.frameExtraLights.add(
         DynamicPointLight(diorama.spawnX, diorama.podY + 2.15f, diorama.spawnZ, 0.35f, 0.90f, 1.0f, 2.5f, 10f)
       )
       renderer.frameExtraLights.add(
         DynamicPointLight(diorama.spawnX, diorama.podY + 2.65f, diorama.spawnZ, 1f, 0.25f, 0.12f, 3.2f, 12f)
+      )
+    }
+    if (cinematics.isEscapeVictory || worldState.airlockOpen) {
+      escapeHeliRenderer?.collectLights(
+        renderer.frameExtraLights,
+        escapeHeliPose.x,
+        escapeHeliPose.y,
+        escapeHeliPose.z,
+        totalSimTimeSec,
+        inAir = cinematics.isEscapeVictory && cinematics.escapeProgress > 0.25f,
       )
     }
     monsters.collectAuraLights(renderer.frameExtraLights)
@@ -2385,7 +2472,7 @@ class NativeGameEngine(
       playerZ = playerZ,
       title = "TAHLİYE BAŞARILI",
       text = "Helikopter tahliyesi onaylandı — Karantina İstasyonundan sağ çıktın!",
-      durSec = 3.2f,
+      durSec = 5.6f,
     ) {
       finishGame(escaped = true, reason = "Tahliye kapısından başarıyla kaçtın!")
     }
