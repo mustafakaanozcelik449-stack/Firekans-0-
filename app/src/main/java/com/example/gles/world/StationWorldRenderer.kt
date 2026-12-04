@@ -148,7 +148,10 @@ class StationWorldRenderer(
 
   private lateinit var readerLedMesh: GpuMesh
   private lateinit var doorLeafMesh: GpuMesh
+  private lateinit var doorSeamStripMesh: GpuMesh
   private lateinit var lockerFrontMesh: GpuMesh
+
+  val concreteTex: GlTexture? get() = pack?.floorTex
 
   private lateinit var loreBoxMesh: GpuMesh
   private lateinit var fuseSlotMesh: GpuMesh
@@ -188,12 +191,12 @@ class StationWorldRenderer(
     val safeAniso = if (lowMem) 1 else settings.anisotropy.coerceIn(1, 4)
 
     pack = try {
-      ProceduralTextures.createBunkerPack(textures, lowMem, safeAniso, worldTexSize)
+      ProceduralTextures.createBunkerPack(textures, lowMem, safeAniso, worldTexSize, assetManager)
     } catch (_: OutOfMemoryError) {
       textures.disposeAll()
       worldTexSize = 256
       entityTexSize = 256
-      ProceduralTextures.createBunkerPack(textures, lowMemoryMode = true, anisotropy = 1, worldTexSize = 256)
+      ProceduralTextures.createBunkerPack(textures, lowMemoryMode = true, anisotropy = 1, worldTexSize = 256, assetManager = assetManager)
     }
 
     val totalW = StationMap.GRID_COLS * StationMap.CELL_SIZE
@@ -229,6 +232,7 @@ class StationWorldRenderer(
 
     readerLedMesh = meshes.track(MeshBuilders.createBox(0.12f, 0.05f, 0.06f))
     doorLeafMesh = meshes.track(MeshBuilders.createBox(1.41f, 2.94f, 0.14f))
+    doorSeamStripMesh = meshes.track(MeshBuilders.createBox(0.042f, 2.88f, 0.165f))
     lockerFrontMesh = meshes.track(MeshBuilders.createBox(0.84f, 2.18f, 0.05f))
 
     loreBoxMesh = meshes.track(MeshBuilders.createBox(0.38f, 0.15f, 0.26f))
@@ -535,6 +539,9 @@ class StationWorldRenderer(
     cam: CameraRenderState,
     settings: GraphicsSettings,
     extraPointLights: List<DynamicPointLight> = emptyList(),
+    farPlane: Float = 64f,
+    fogDensityOverride: Float? = null,
+    ambientScale: Float = 1f,
     onDrawExtraOpaque: ((BunkerWorldShader, FloatArray) -> Unit)? = null,
     onDrawExtraTransparent: ((BunkerWorldShader, FloatArray) -> Unit)? = null,
   ) {
@@ -567,7 +574,7 @@ class StationWorldRenderer(
     GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
     val aspect = screenW.toFloat() / screenH.coerceAtLeast(1)
-    GlMath.setPerspective(projMat, cam.fovDeg, aspect, 0.08f, 64f)
+    GlMath.setPerspective(projMat, cam.fovDeg, aspect, 0.08f, farPlane)
     GlMath.setLookAt(
       viewMat,
       cam.pos.x, cam.pos.y, cam.pos.z,
@@ -594,10 +601,10 @@ class StationWorldRenderer(
     prog.setInt("uQualityTier", qualityTier)
     prog.setMat4("uViewProj", viewProjMat)
     prog.setVec3("uCameraPos", cam.pos.x, cam.pos.y, cam.pos.z)
-    prog.setVec3("uAmbientSky", 0.013f, 0.017f, 0.022f)
-    prog.setVec3("uAmbientGround", 0.004f, 0.006f, 0.008f)
+    prog.setVec3("uAmbientSky", 0.013f * ambientScale, 0.017f * ambientScale, 0.022f * ambientScale)
+    prog.setVec3("uAmbientGround", 0.004f * ambientScale, 0.006f * ambientScale, 0.008f * ambientScale)
     prog.setVec3("uFogColor", 0.003f, 0.005f, 0.008f)
-    prog.setFloat("uFogDensity", if (isPerf) 0.114f else 0.094f)
+    prog.setFloat("uFogDensity", fogDensityOverride ?: if (isPerf) 0.114f else 0.094f)
     prog.setFloat("uExposure", settings.exposure * 0.84f)
 
     // Bind flashlight cookie on texture unit 2 (guaranteed orthonormal basis for any pitch)
@@ -1058,22 +1065,38 @@ class StationWorldRenderer(
     drawMesh(batchedStaticMetalMesh)
     stack.pop()
 
-    // 4. Airlock Blast Gates
+    // 4. Airlock Blast Gates (split down the middle and retract left & right)
     val airlockColor = if (state.serverActive) 0x2e6f32 else 0x4d1818
     val airlockEmissive = if (state.serverActive) 0x164a1a else 0x5c1010
-    setMaterial(
-      baseColorHex = airlockColor,
-      emissiveHex = airlockEmissive,
-      emissiveIntensity = 0.65f,
-      metallic = 0.85f,
-      roughness = 0.28f,
-    )
-    val liftY = state.airlockProgress * 3.8f
+    val airFrac = state.airlockProgress.coerceIn(0f, 1f)
+    val airSlide = (airFrac * airFrac * (3f - 2f * airFrac)) * 2.72f
+    val airMoving = airFrac in 0.01f..0.98f
+    val airSeamCol = if (state.serverActive) 0x39ff88 else 0xff3b30
     for (ac in airlockCells) {
       if (!isVisibleFrom(cam, ac.x, ac.z, 1200f, cullByWalls = true)) continue
+      val sideSign = if (ac.x < 0f) -1f else 1f
       stack.push()
-      stack.translate(ac.x, StationMap.WALL_HEIGHT * 0.5f + liftY, ac.z)
+      stack.translate(ac.x + sideSign * airSlide, StationMap.WALL_HEIGHT * 0.5f, ac.z)
+      setMaterial(
+        baseColorHex = airlockColor,
+        emissiveHex = airlockEmissive,
+        emissiveIntensity = if (airMoving) 0.95f else 0.65f,
+        metallic = 0.85f,
+        roughness = 0.28f,
+      )
       drawMesh(airlockDoorMesh)
+      // Glowing vertical split-seam bar along the center parting edge of each blast slab
+      setMaterial(
+        baseColorHex = airSeamCol,
+        emissiveHex = airSeamCol,
+        emissiveIntensity = if (airMoving) 2.2f else 1.25f,
+        unlit = true,
+      )
+      stack.push()
+      stack.translate(-sideSign * (StationMap.CELL_SIZE * 0.5f - 0.045f), 0f, 0f)
+      stack.scale(1.5f, (StationMap.WALL_HEIGHT - 0.16f) / 2.88f, 0.54f / 0.165f)
+      drawMesh(doorSeamStripMesh)
+      stack.pop()
       stack.pop()
     }
 
@@ -1215,7 +1238,7 @@ class StationWorldRenderer(
       }
     }
 
-    // 9. Hinged Double-Leaf Armored Security Doors (leaves + status LEDs; frames batched)
+    // 9. Bi-Parting Sliding Armored Security Doors (split in half down center & slide sideways into walls)
     state.doors.forEachIndexed { idx, d ->
       if (!isVisibleFrom(cam, d.x, d.z, 900f, cullByWalls = true)) return@forEachIndexed
       stack.push()
@@ -1232,7 +1255,12 @@ class StationWorldRenderer(
         stack.push(); stack.translate(1.58f, 1.48f, zOff); drawMesh(readerLedMesh); stack.pop()
       }
 
-      val swingAngle = d.openProgress * 1.42f
+      val p = d.openProgress.coerceIn(0f, 1f)
+      val slideEase = p * p * (3f - 2f * p)
+      val slideOffset = slideEase * 1.32f
+      val isSliding = p in 0.01f..0.98f
+
+      // Left leaf: closed center at -0.705f, splits outward to -X
       setMaterial(
         diffuse = doorLeafTextures.getOrNull(idx),
         normal = if (useNormals) texPack.doorNormalTex else null,
@@ -1240,17 +1268,34 @@ class StationWorldRenderer(
         roughness = 0.34f,
       )
       stack.push()
-      stack.translate(-1.42f, 1.47f, 0f)
-      stack.rotateY(-swingAngle)
-      stack.translate(0.705f, 0f, 0f)
+      stack.translate(-0.705f - slideOffset, 1.47f, 0f)
       drawMesh(doorLeafMesh)
+      setMaterial(
+        baseColorHex = ledHex,
+        emissiveHex = ledHex,
+        emissiveIntensity = if (isSliding) 2.2f else 1.15f,
+        unlit = true,
+      )
+      stack.push(); stack.translate(0.692f, 0f, 0f); drawMesh(doorSeamStripMesh); stack.pop()
       stack.pop()
 
+      // Right leaf: closed center at +0.705f, splits outward to +X
+      setMaterial(
+        diffuse = doorLeafTextures.getOrNull(idx),
+        normal = if (useNormals) texPack.doorNormalTex else null,
+        metallic = 0.78f,
+        roughness = 0.34f,
+      )
       stack.push()
-      stack.translate(1.42f, 1.47f, 0f)
-      stack.rotateY(swingAngle)
-      stack.translate(-0.705f, 0f, 0f)
+      stack.translate(0.705f + slideOffset, 1.47f, 0f)
       drawMesh(doorLeafMesh)
+      setMaterial(
+        baseColorHex = ledHex,
+        emissiveHex = ledHex,
+        emissiveIntensity = if (isSliding) 2.2f else 1.15f,
+        unlit = true,
+      )
+      stack.push(); stack.translate(-0.692f, 0f, 0f); drawMesh(doorSeamStripMesh); stack.pop()
       stack.pop()
 
       stack.pop()

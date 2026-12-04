@@ -478,6 +478,17 @@ class GlbAnimator(private val asset: GlbModelAsset) {
     renderer.setCullFace(wasCulled)
   }
 
+  fun getNodePosition(nodeName: String, outPos: Vec3): Boolean {
+    for (i in 0 until nCount) {
+      if (asset.nodes[i].name == nodeName) {
+        val off = i * 16
+        outPos.set(worldMats[off + 12], worldMats[off + 13], worldMats[off + 14])
+        return true
+      }
+    }
+    return false
+  }
+
   private fun findKeyPair(times: FloatArray, t: Float): Int {
     val n = times.size
     if (n <= 1 || t <= times[0]) return 0

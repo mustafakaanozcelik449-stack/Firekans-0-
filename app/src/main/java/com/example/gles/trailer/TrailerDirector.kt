@@ -33,6 +33,7 @@ import com.example.model.GraphicsQualityPreset
 import com.example.model.GraphicsSettings
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -74,6 +75,7 @@ class TrailerSceneEngine(
     GraphicsQualityPreset.HIGH,
     showFps = false,
   ).copy(resolutionScale = 1.0f),
+  private val previewMode: Boolean = false,
 ) {
   private val worldState = StationWorldState(seed = 40409)
   private val worldRenderer = StationWorldRenderer(worldState)
@@ -81,19 +83,44 @@ class TrailerSceneEngine(
   private val npcSystem = NpcSystem(worldState)
   private val particles = ParticleEffectsManager()
   private var arrivalDiorama: ArrivalDiorama? = null
+  private var heliRenderer: TrailerHeliRenderer? = null
   private val camera = CameraRenderState()
-  private val extraLights = ArrayList<DynamicPointLight>(24)
+  private val extraLights = ArrayList<DynamicPointLight>(28)
+  private val chromaSettings = graphicsSettings.copy(sharpenAndChromaticEnabled = true)
+
+  private var heliX = TrailerHeliRenderer.PAD_X
+  private var heliY = 1.25f
+  private var heliZ = TrailerHeliRenderer.PAD_Z
+  private var heliYaw = -0.38f
+  private var heliPitch = 0f
+  private var heliRoll = 0f
+  private var heliRotorAngle = 0f
+  private var heliSearchYaw = 0f
+  private var heliSearchPitch = 0.35f
+  private var lastHeliWashSmokeT = -1f
 
   // Overlay 2.39:1 letterbox + Turkish kinetic typography + GPU transition post-pass
-  private val overlayW = 960
-  private val overlayH = 540
+  private val overlayW = if (previewMode) 640 else 960
+  private val overlayH = if (previewMode) 360 else 540
   private val overlayBmp = Bitmap.createBitmap(overlayW, overlayH, Bitmap.Config.ARGB_8888)
   private val overlayCanvas = Canvas(overlayBmp)
   private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private var overlayTexAllocated = false
+  private var lastOverlayUploadT = -999f
+  private var lastOverlayTitle = ""
+  private var lastOverlaySub = ""
+  private var lastOverlayCentered = false
+  private var lastOverlayBlack = -1f
+  private var lastRecSecondTenths = -1
+  private var cachedRecLabel = "REC  00:00.0 / 01:18"
+  private var cachedCenterShadeAlpha = -1
+  private var cachedCenterShade: LinearGradient? = null
+  private var cachedLeftShadeAlpha = -1
+  private var cachedLeftShadeBaseY = -1f
+  private var cachedLeftShade: LinearGradient? = null
   private val overlayShader = ShaderProgram(OVERLAY_VERT, OVERLAY_FRAG)
   private var overlayQuad: GpuMesh? = null
   private var overlayTexId = 0
-  private var overlayTexAllocated = false
 
   private val titleTypeface: Typeface =
     runCatching { ResourcesCompat.getFont(context, R.font.chakra_petch) }.getOrNull()
@@ -110,6 +137,8 @@ class TrailerSceneEngine(
   private var lastCrashSparks = false
   private var lastTavanSparks = false
   private var lastTavanDropBoom = false
+  private var lastAirlockBurst = false
+  private var lastEscapeShot = -1
 
   fun initGl() {
     disposeGlOnly()
@@ -132,6 +161,7 @@ class TrailerSceneEngine(
       meshes = worldRenderer.meshes,
       textures = worldRenderer.textures,
     )
+    heliRenderer = TrailerHeliRenderer(worldRenderer.meshes)
 
     overlayQuad = MeshBuilders.createScreenQuad()
     val texs = IntArray(1)
@@ -149,16 +179,24 @@ class TrailerSceneEngine(
 
     glInitialized = true
     animClockSec = 0.05f
+    lastOverlayUploadT = -999f
+    lastOverlayTitle = ""
+    lastOverlaySub = ""
+    lastOverlayBlack = -1f
     lastShotTrigger = -1
     lastTaserTriggered = false
     lastSonarTrigger = -1
     lastCrashSparks = false
     lastTavanSparks = false
     lastTavanDropBoom = false
+    lastAirlockBurst = false
+    lastEscapeShot = -1
+    lastHeliWashSmokeT = -1f
+    heliRotorAngle = 0f
   }
 
   /**
-   * Renders a complete frame at [trailerTimeSec] (0f..60f) into the currently bound EGL surface.
+   * Renders a complete frame at [trailerTimeSec] (0f..78f) into the currently bound EGL surface.
    * [animStepDt] must always be >= 0 so GLB skeletal animations stay monotonic even during scrubbing.
    */
   fun renderFrameAt(
@@ -166,6 +204,7 @@ class TrailerSceneEngine(
     animStepDt: Float,
     width: Int,
     height: Int,
+    settingsOverride: GraphicsSettings? = null,
   ) {
     if (!glInitialized) return
     val t = trailerTimeSec.coerceIn(0f, TrailerSoundtrack.DURATION_SEC)
@@ -175,20 +214,30 @@ class TrailerSceneEngine(
     val caption = updateStoryboard(t, safeDt)
     particles.update(safeDt, animClockSec)
 
+    val isHeliShot = t in 64.6f..71.5f
     extraLights.clear()
     if (t < 4.2f) {
       arrivalDiorama?.collectLights(extraLights)
+    }
+    if (t >= 55.0f && t < 64.6f) {
+      val ap = worldState.airlockPos
+      val sweep = sin(t * 5.5f) * 1.4f
+      val beaconPulse = 0.65f + 0.35f * sin(t * 14f)
+      extraLights.add(DynamicPointLight(ap.x, 3.2f, ap.z + 1.8f, 0.22f, 1.0f, 0.56f, 5.2f * beaconPulse, 14f))
+      extraLights.add(DynamicPointLight(ap.x + sweep, 2.8f, ap.z + 3.4f, 1.0f, 0.86f, 0.62f, 6.4f, 16f))
+    }
+    if (isHeliShot) {
+      heliRenderer?.collectLights(extraLights, heliX, heliY, heliZ, t, inAir = t > 66.2f)
     }
     monsterSystem.collectAuraLights(extraLights)
     npcSystem.collectLights(extraLights, animClockSec)
     particles.collectLights(extraLights)
 
-    val effectiveSettings =
-      if (caption.chromaBoost || t in 36.0f..53.2f) {
-        graphicsSettings.copy(sharpenAndChromaticEnabled = true)
-      } else {
-        graphicsSettings
-      }
+    val effectiveSettings = when {
+      settingsOverride != null -> settingsOverride
+      !previewMode && (caption.chromaBoost || t in 36.0f..53.2f) -> chromaSettings
+      else -> graphicsSettings
+    }
 
     worldRenderer.renderFrame(
       screenW = width.coerceAtLeast(64),
@@ -197,12 +246,29 @@ class TrailerSceneEngine(
       cam = camera,
       settings = effectiveSettings,
       extraPointLights = extraLights,
+      farPlane = if (isHeliShot) 140f else 64f,
+      fogDensityOverride = if (isHeliShot) 0.017f else null,
+      ambientScale = if (isHeliShot) 2.5f else 1f,
       onDrawExtraOpaque = { _, _ ->
         if (t < 4.2f) {
           arrivalDiorama?.drawOpaque(worldRenderer)
         } else {
           npcSystem.drawOpaque(worldRenderer, animClockSec)
           monsterSystem.drawOpaque(worldRenderer, animClockSec)
+          if (t in 60.0f..71.5f) {
+            heliRenderer?.drawOpaque(
+              worldRenderer,
+              heliX = heliX,
+              heliY = heliY,
+              heliZ = heliZ,
+              heliYaw = heliYaw,
+              heliPitch = heliPitch,
+              heliRoll = heliRoll,
+              rotorAngle = heliRotorAngle,
+              searchYaw = heliSearchYaw,
+              timeSec = t,
+            )
+          }
         }
         particles.drawOpaque(worldRenderer)
       },
@@ -212,6 +278,19 @@ class TrailerSceneEngine(
         } else {
           npcSystem.drawTransparent(worldRenderer)
           monsterSystem.drawTransparent(worldRenderer, animClockSec)
+          if (t in 60.0f..71.5f) {
+            heliRenderer?.drawTransparent(
+              worldRenderer,
+              heliX = heliX,
+              heliY = heliY,
+              heliZ = heliZ,
+              heliYaw = heliYaw,
+              heliPitch = heliPitch,
+              heliRoll = heliRoll,
+              searchYaw = heliSearchYaw,
+              searchPitch = heliSearchPitch,
+            )
+          }
         }
         particles.drawTransparent(worldRenderer, camera.pos)
       },
@@ -221,18 +300,19 @@ class TrailerSceneEngine(
   }
 
   private fun updateStoryboard(t: Float, dt: Float): TrailerCaption {
-    for (d in worldState.doors) {
-      val open = d.id in setOf("door_ward", "door_medlab_n", "door_server_n", "door_morg_w", "door_gen_n")
+    for (i in 0 until worldState.doors.size) {
+      val d = worldState.doors[i]
+      val open = d.id in OPEN_DOOR_IDS
       d.unlocked = open
       d.isOpen = open
       d.openProgress = if (open) 1f else 0f
     }
     worldState.serverActive = t >= 36.0f
     worldState.fusesInstalled = if (t >= 36.0f) 3 else if (t >= 12.5f) 1 else 0
-    worldState.airlockOpen = t >= 44.0f
+    worldState.airlockOpen = t >= 55.1f
     worldState.airlockProgress = when {
-      t < 44.0f -> 0f
-      t < 50.0f -> ((t - 44.0f) / 6.0f).coerceIn(0f, 1f)
+      t < 55.1f -> 0f
+      t < 58.0f -> ((t - 55.1f) / 2.9f).coerceIn(0f, 1f)
       else -> 1f
     }
 
@@ -852,15 +932,17 @@ class TrailerSceneEngine(
           }
           if (shotIdx > lastShotTrigger && dt > 0f) {
             lastShotTrigger = shotIdx
-            murat.muzzleFlashTimer = 0.16f
+            murat.muzzleFlashTimer = 0.095f
+            murat.recoilAmt = 1.0f
             particles.emitCompanionBolt(
-              Vec3(murat.x + 0.5f, 1.36f, murat.z),
+              Vec3(murat.x + 0.68f, 1.25f, murat.z - 0.14f),
               Vec3(nobetci.x, 1.38f, nobetci.z),
               0x00e5ff,
             )
             particles.emitSparks(nobetci.x - 0.35f, 1.38f, nobetci.z, 0x00e5ff, 14, 1.25f)
           } else {
             murat.muzzleFlashTimer = max(0f, murat.muzzleFlashTimer - dt)
+            murat.recoilAmt = max(0f, murat.recoilAmt - dt * 5.5f)
           }
           if (t >= 45.7f && !lastTaserTriggered && dt > 0f) {
             lastTaserTriggered = true
@@ -1031,46 +1113,302 @@ class TrailerSceneEngine(
       }
 
       // =========================================================================
-      // ACT 7 (55.0..60.0s): Airlock Reveal, Logo Slam & Outro
+      // ACT 7a (55.0..60.2s): Airlock Blast-Gate Opening & Hangar Escape Sprint
+      // =========================================================================
+      t < 60.2f -> {
+        parkUnused("NOBETCI", alsoKeepTavan = true)
+        val u = ((t - 55.0f) / 5.2f).coerceIn(0f, 1f)
+        val ap = worldState.airlockPos
+        if (!lastAirlockBurst && dt > 0f) {
+          lastAirlockBurst = true
+          particles.emitShockwaveRing(ap.x, 0.35f, ap.z, 0x39ff88, 13f)
+          for (dx in AIRLOCK_FX_XS) {
+            particles.emitSparks(ap.x + dx, 1.85f, ap.z, 0x39ff88, 16, 1.2f)
+            particles.emitSmoke(ap.x + dx, 0.7f, ap.z, 0xb8f0dc, size = 0.9f, vy = 1.0f)
+          }
+        }
+        val nStart = StationMap.gridToWorld(13.8f, 17.0f)
+        val nEnd = StationMap.gridToWorld(10.6f, 17.1f)
+        nobetci.x = GlMath.lerp(nStart.x, nEnd.x, u)
+        nobetci.z = GlMath.lerp(nStart.z, nEnd.z, u)
+        nobetci.yaw = atan2(ap.x - nobetci.x, ap.z - nobetci.z)
+        nobetci.state = "CHASE"
+
+        tavan.x = StationMap.gridToWorld(10.5f, 17.0f).x + sin(t * 2.4f) * 0.6f
+        tavan.y = TavanAvcisiMonster.CEILING_Y
+        tavan.z = StationMap.gridToWorld(10.5f, 17.0f).z
+        tavan.yaw = 0f
+        tavan.state = "CEILING_STALK"
+
+        val c0 = StationMap.gridToWorld(10.5f, 15.8f)
+        val c1 = StationMap.gridToWorld(10.5f, 18.6f)
+        val strideBob = abs(sin((t - 55.2f) * PI.toFloat() / 0.38f)) * 0.055f
+        val openBurst = pulseDecay(t, 55.05f, 4.2f)
+        val doorsOpen = (1f - (t - 55.0f) / 0.32f).coerceIn(0f, 1f)
+        setLookCamera(
+          c0.x + sin(t * 8.2f) * 0.04f,
+          1.52f + strideBob,
+          GlMath.lerp(c0.z, c1.z, smooth(u)),
+          ap.x, 1.85f + worldState.airlockProgress * 0.75f, ap.z + 2.4f,
+          fov = GlMath.lerp(76f, 84f, u),
+          rollDeg = sin(t * 8.2f) * 2.4f,
+        )
+        camera.flashlightOn = true
+        camera.flashlightIntensity = 6.2f
+        camera.sanityRatio = 0.68f
+        camera.damageFlash = openBurst * 0.16f
+
+        TrailerCaption(
+          title = "TAHLİYE KAPISI AÇILDI",
+          subtitle = "GÜNEY HANGARINDAN KAÇ • SON DİRENİŞ",
+          accentColor = Color.rgb(57, 255, 136),
+          alpha = windowFade(t, 55.25f, 59.95f, 0.22f),
+          blackFade = 0f,
+          actLabel = "BÖLÜM 07 // TAHLİYE KAÇIŞI",
+          titleProgress = ((t - 55.25f) / 0.32f).coerceIn(0f, 1f),
+          exitProgress = ((t - 59.65f) / 0.28f).coerceIn(0f, 1f),
+          glitchBurst = openBurst * 0.45f,
+          flashAmount = openBurst * 0.75f,
+          flashColor = Color3(0.32f, 1f, 0.62f),
+          shutterWipe = doorsOpen,
+          shutterStyle = if (doorsOpen > 0f) 2 else 0,
+          pulseEnergy = max(0.45f, openBurst),
+          chromaBoost = true,
+          barScale = 1f + openBurst * 0.20f,
+        )
+      }
+
+      // =========================================================================
+      // ACT 7b (60.2..64.6s): Extraction Alcove, Flare Glow & Final Covering Fire
+      // =========================================================================
+      t < 64.6f -> {
+        parkUnused("YANKI", alsoKeepTavan = true)
+        val u = ((t - 60.2f) / 4.4f).coerceIn(0f, 1f)
+        val ap = worldState.airlockPos
+        val sill = StationMap.gridToWorld(10.5f, 16.9f)
+        yanki.x = sill.x; yanki.y = 0f; yanki.z = GlMath.lerp(sill.z - 0.8f, ap.z - 0.65f, easeOutCubic(u))
+        yanki.yaw = 0f
+        yanki.state = "CHASE"
+
+        tavan.x = ap.x + GlMath.lerp(-0.9f, 0.9f, u)
+        tavan.y = TavanAvcisiMonster.CEILING_Y
+        tavan.z = sill.z
+        tavan.yaw = 0f
+        tavan.state = "CEILING_STALK"
+
+        heliX = TrailerHeliRenderer.PAD_X
+        heliY = 1.24f + sin(t * 3.5f) * 0.04f
+        heliZ = TrailerHeliRenderer.PAD_Z
+        heliYaw = -0.32f
+        heliPitch = 0f
+        heliRoll = 0f
+        heliRotorAngle = t * 24f
+        heliSearchYaw = sin(t * 2.2f) * 0.35f
+        heliSearchPitch = 0.42f
+
+        if (murat != null) {
+          val mp = StationMap.gridToWorld(9.7f, 18.9f)
+          murat.x = mp.x; murat.z = mp.z
+          murat.baseYaw = atan2(yanki.x - murat.x, yanki.z - murat.z)
+          murat.state = "COMBAT"
+          murat.seated = false
+          val escShot = when {
+            t >= 62.2f -> 2
+            t >= 61.4f -> 1
+            else -> 0
+          }
+          if (escShot > lastEscapeShot && dt > 0f) {
+            lastEscapeShot = escShot
+            murat.muzzleFlashTimer = 0.095f
+            murat.recoilAmt = 1.0f
+            val fwdX = sin(murat.baseYaw); val fwdZ = cos(murat.baseYaw)
+            val rightHandX = -cos(murat.baseYaw); val rightHandZ = sin(murat.baseYaw)
+            particles.emitCompanionBolt(
+              Vec3(murat.x + fwdX * 0.68f + rightHandX * 0.14f, 1.25f, murat.z + fwdZ * 0.68f + rightHandZ * 0.14f),
+              Vec3(yanki.x, 1.38f, yanki.z),
+              0x00e5ff,
+            )
+          } else {
+            murat.muzzleFlashTimer = max(0f, murat.muzzleFlashTimer - dt)
+            murat.recoilAmt = max(0f, murat.recoilAmt - dt * 5.5f)
+          }
+        }
+
+        val cam0 = StationMap.gridToWorld(10.5f, 19.05f)
+        val cam1 = StationMap.gridToWorld(10.5f, 19.45f)
+        val whipIn = whipCurve(t, 60.2f, 0.24f, fromStart = true)
+        val preWhip = if (t > 64.25f) ((t - 64.25f) / 0.35f).coerceIn(0f, 1f) else 0f
+        setLookCamera(
+          GlMath.lerp(cam0.x, cam1.x, u),
+          GlMath.lerp(1.38f, 2.25f, smooth(u)),
+          GlMath.lerp(cam0.z, cam1.z, u),
+          ap.x, GlMath.lerp(1.45f, 2.35f, smooth(u)), sill.z,
+          fov = GlMath.lerp(72f, 62f, smooth(u)) + whipIn * 12f + preWhip * 14f,
+          rollDeg = GlMath.lerp(-3.5f, 1.8f, u) - whipIn * 14f + preWhip * 16f,
+          whipYawDeg = -whipIn * 36f + preWhip * 42f,
+        )
+        camera.flashlightOn = true
+        camera.flashlightIntensity = 6.6f
+        camera.sanityRatio = 0.78f
+
+        TrailerCaption(
+          title = "SON DİRENİŞ HATTI",
+          subtitle = "KAÇIŞ PİSTİNE ULAŞ • GERİ DÖNME",
+          accentColor = Color.rgb(255, 193, 7),
+          alpha = windowFade(t, 60.45f, 64.25f, 0.22f),
+          blackFade = 0f,
+          actLabel = "TAHLİYE KORİDORU // SON SAVUNMA",
+          titleProgress = ((t - 60.45f) / 0.34f).coerceIn(0f, 1f),
+          exitProgress = ((t - 63.95f) / 0.28f).coerceIn(0f, 1f),
+          glitchBurst = max(whipIn * 0.5f, preWhip * 0.65f),
+          flashAmount = whipIn * 0.4f,
+          flashColor = Color3(0.42f, 1f, 0.68f),
+          whipStreak = max(whipIn, preWhip),
+          pulseEnergy = 0.58f + preWhip * 0.42f,
+          chromaBoost = preWhip > 0.1f,
+          barScale = 1f + preWhip * 0.20f,
+        )
+      }
+
+      // =========================================================================
+      // ACT 7c (64.6..71.5s): Exterior Helipad Liftoff & Airborne Departure
+      // =========================================================================
+      t < 71.5f -> {
+        parkUnused("YANKI", alsoKeepTavan = false)
+        val u = ((t - 64.6f) / 6.9f).coerceIn(0f, 1f)
+        val whipIn = whipCurve(t, 64.6f, 0.26f, fromStart = true)
+        val preSlam = if (t > 71.15f) ((t - 71.15f) / 0.35f).coerceIn(0f, 1f) else 0f
+
+        // Phase 1 (u 0..0.27): boarding & spool-up -> Phase 2 (u 0.27..1.0): liftoff, bank & fly-away
+        val liftU = ((u - 0.12f) / 0.88f).coerceIn(0f, 1f)
+        val flyU = ((u - 0.28f) / 0.72f).coerceIn(0f, 1f)
+        val flyEase = flyU * flyU
+        val climbCurve = 1f - (1f - liftU).pow(1.65f)
+
+        heliX = TrailerHeliRenderer.PAD_X - 16.5f * flyEase
+        heliY = 1.24f + 14.5f * climbCurve
+        heliZ = TrailerHeliRenderer.PAD_Z + 29.0f * flyEase
+        heliYaw = GlMath.lerp(-0.34f, -0.68f, smooth(flyU))
+        heliPitch = -0.22f * smooth(flyU)
+        heliRoll = -0.26f * sin(flyU * PI.toFloat() * 0.85f)
+        heliRotorAngle = t * 28f
+        heliSearchYaw = sin(t * 1.9f) * 0.45f
+        heliSearchPitch = GlMath.lerp(0.45f, 0.22f, flyU)
+
+        // Survivors sprint onto the helipad to board before liftoff climbs away
+        if (murat != null && zeynep != null) {
+          if (u < 0.26f) {
+            val boardU = (u / 0.26f).coerceIn(0f, 1f)
+            murat.x = GlMath.lerp(-0.85f, -0.45f, boardU)
+            murat.z = GlMath.lerp(33.2f, TrailerHeliRenderer.PAD_Z - 0.4f, boardU)
+            murat.baseYaw = 0f
+            murat.state = "COMBAT"
+            murat.seated = false
+            zeynep.x = GlMath.lerp(0.85f, 0.45f, boardU)
+            zeynep.z = GlMath.lerp(32.5f, TrailerHeliRenderer.PAD_Z - 0.5f, boardU)
+            zeynep.baseYaw = 0f
+            zeynep.state = "FOLLOW"
+            zeynep.seated = false
+          } else {
+            murat.x = 0f; murat.z = -120f
+            zeynep.x = 0f; zeynep.z = -120f
+          }
+        }
+
+        // Rotor wash smoke on helipad & twin turbine exhaust sparks in flight
+        if (dt > 0f && t - lastHeliWashSmokeT > 0.14f) {
+          lastHeliWashSmokeT = t
+          if (u < 0.36f) {
+            val ang = t * 5.2f
+            particles.emitSmoke(TrailerHeliRenderer.PAD_X + cos(ang) * 2.4f, 0.45f, TrailerHeliRenderer.PAD_Z + sin(ang) * 2.4f, 0xc8dce6, size = 1.05f, vy = 0.85f)
+          } else {
+            particles.emitSparks(heliX, heliY + 0.85f, heliZ - 1.7f, 0xff8a30, 5, 0.65f)
+          }
+        }
+
+        // Camera sweeps from low helipad angle into an epic airborne chase view above the shrinking bunker
+        val cam0X = 7.4f; val cam0Y = 1.65f; val cam0Z = 33.4f
+        val cam1X = heliX + 7.2f; val cam1Y = heliY + 1.4f; val cam1Z = heliZ - 9.8f
+        val chaseBlend = smooth(((u - 0.14f) / 0.46f).coerceIn(0f, 1f))
+        val lookX = GlMath.lerp(TrailerHeliRenderer.PAD_X, heliX - 1.5f * flyU, chaseBlend)
+        val lookY = GlMath.lerp(2.05f, heliY - 0.85f, chaseBlend)
+        val lookZ = GlMath.lerp(TrailerHeliRenderer.PAD_Z, heliZ + 2.2f, chaseBlend)
+
+        setLookCamera(
+          GlMath.lerp(cam0X, cam1X, chaseBlend),
+          GlMath.lerp(cam0Y, cam1Y, chaseBlend),
+          GlMath.lerp(cam0Z, cam1Z, chaseBlend),
+          lookX, lookY, lookZ,
+          fov = GlMath.lerp(66f, 74f, flyU) + whipIn * 10f,
+          rollDeg = GlMath.lerp(3.2f, -6.5f * flyU, chaseBlend) - whipIn * 12f,
+          whipYawDeg = -whipIn * 30f,
+        )
+        camera.flashlightOn = false
+        camera.flashlightIntensity = 0f
+        camera.sanityRatio = 0.92f
+
+        TrailerCaption(
+          title = "HELİKOPTERLE TAHLİYE",
+          subtitle = "KARANTİNA BÖLGESİNDEN HAVALANIYORUZ",
+          accentColor = Color.rgb(57, 255, 136),
+          alpha = windowFade(t, 64.85f, 71.10f, 0.22f),
+          blackFade = preSlam * 0.88f,
+          actLabel = "TAHLİYE UÇUŞU // KURTARMA",
+          titleProgress = ((t - 64.85f) / 0.34f).coerceIn(0f, 1f),
+          exitProgress = ((t - 70.80f) / 0.28f).coerceIn(0f, 1f),
+          glitchBurst = max(whipIn * 0.45f, preSlam * 0.80f),
+          flashAmount = max(whipIn * 0.45f, preSlam * 0.72f),
+          flashColor = Color3(0.45f, 1f, 0.72f),
+          whipStreak = whipIn,
+          shutterWipe = preSlam,
+          shutterStyle = if (preSlam > 0f) 2 else 0,
+          pulseEnergy = 0.55f + preSlam * 0.45f,
+          chromaBoost = preSlam > 0.1f,
+          barScale = 1f + preSlam * 0.22f,
+        )
+      }
+
+      // =========================================================================
+      // ACT 8 (71.5..78.0s): Final Logo Slam & Outro
       // =========================================================================
       else -> {
         parkUnused("YANKI", alsoKeepTavan = true)
-        val u = ((t - 55.0f) / 5.0f).coerceIn(0f, 1f)
-        val sill = StationMap.gridToWorld(10.5f, 13.5f)
+        val u = ((t - 71.5f) / 6.5f).coerceIn(0f, 1f)
+        val sill = StationMap.gridToWorld(10.5f, 14.0f)
         yanki.x = sill.x; yanki.y = 0f; yanki.z = sill.z; yanki.yaw = 0f; yanki.state = "PATROL"
-        val ceilReveal = StationMap.gridToWorld(10.5f, 15.2f)
-        tavan.x = ceilReveal.x + GlMath.lerp(-1.2f, 0.9f, u)
+        val ceilReveal = StationMap.gridToWorld(10.5f, 15.8f)
+        tavan.x = ceilReveal.x + GlMath.lerp(-1.1f, 0.9f, u)
         tavan.y = TavanAvcisiMonster.CEILING_Y
         tavan.z = ceilReveal.z
         tavan.yaw = GlMath.HALF_PI
         tavan.state = "CEILING_STALK"
 
-        val c0 = StationMap.gridToWorld(10.5f, 16.5f)
-        val c1 = StationMap.gridToWorld(10.5f, 19.6f)
-        val slamFlash = pulseDecay(t, 55.0f, 3.8f)
-        val openDoors = (1f - (t - 55.0f) / 0.34f).coerceIn(0f, 1f)
-        val outroBlack = if (t > 59.05f) ((t - 59.05f) / 0.95f).coerceIn(0f, 1f) else 0f
+        val c0 = StationMap.gridToWorld(10.5f, 16.8f)
+        val c1 = StationMap.gridToWorld(10.5f, 19.4f)
+        val slamFlash = pulseDecay(t, 71.5f, 3.8f)
+        val openDoors = (1f - (t - 71.5f) / 0.34f).coerceIn(0f, 1f)
+        val outroBlack = if (t > 76.85f) ((t - 76.85f) / 1.15f).coerceIn(0f, 1f) else 0f
 
         setLookCamera(
-          c0.x, 1.48f, GlMath.lerp(c0.z, c1.z, easeOutCubic(u)),
+          c0.x, 1.56f, GlMath.lerp(c0.z, c1.z, easeOutCubic(u)),
           sill.x, 2.15f, sill.z,
-          fov = GlMath.lerp(82f, 68f, easeOutCubic(u)) - slamFlash * 5f,
-          rollDeg = GlMath.lerp(4.0f, 0f, easeOutCubic((u * 2.2f).coerceIn(0f, 1f))),
+          fov = GlMath.lerp(80f, 66f, easeOutCubic(u)) - slamFlash * 5f,
+          rollDeg = GlMath.lerp(4.0f, 0f, easeOutCubic((u * 2.0f).coerceIn(0f, 1f))),
         )
         camera.flashlightOn = true
         camera.flashlightIntensity = 6.2f
-        camera.sanityRatio = 0.85f
+        camera.sanityRatio = 0.88f
 
         TrailerCaption(
           title = "FREKANS-0: YANKI",
           subtitle = "KORKUYA KULAK VERME • ŞİMDİ OYNA",
           accentColor = Color.rgb(57, 255, 136),
           centered = true,
-          alpha = windowFade(t, 55.08f, 59.45f, 0.25f),
+          alpha = windowFade(t, 71.58f, 77.25f, 0.25f),
           blackFade = outroBlack,
-          actLabel = "TAHLİYE HANGARI",
-          titleProgress = ((t - 55.08f) / 0.38f).coerceIn(0f, 1f),
-          exitProgress = ((t - 58.95f) / 0.50f).coerceIn(0f, 1f),
+          actLabel = "TAHLİYE TAMAMLANDI",
+          titleProgress = ((t - 71.58f) / 0.38f).coerceIn(0f, 1f),
+          exitProgress = ((t - 76.65f) / 0.55f).coerceIn(0f, 1f),
           glitchBurst = slamFlash * 0.65f,
           flashAmount = slamFlash * 0.92f,
           flashColor = Color3(0.38f, 1f, 0.65f),
@@ -1189,156 +1527,197 @@ class TrailerSceneEngine(
     val quad = overlayQuad ?: return
     if (overlayTexId == 0) return
 
-    val c = overlayCanvas
-    c.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+    val captionChanged = cap.title != lastOverlayTitle ||
+      cap.subtitle != lastOverlaySub ||
+      cap.centered != lastOverlayCentered ||
+      abs(cap.blackFade - lastOverlayBlack) > 0.04f ||
+      (cap.alpha > 0.02f && cap.titleProgress < 0.99f)
+    val needsRedraw = !overlayTexAllocated ||
+      !previewMode ||
+      captionChanged ||
+      abs(t - lastOverlayUploadT) >= 0.048f
 
-    val p = overlayPaint
-    p.reset()
-    p.isAntiAlias = true
-    if (cap.blackFade > 0.005f) {
+    if (needsRedraw) {
+      lastOverlayUploadT = t
+      lastOverlayTitle = cap.title
+      lastOverlaySub = cap.subtitle
+      lastOverlayCentered = cap.centered
+      lastOverlayBlack = cap.blackFade
+
+      val sScale = overlayW / 960f
+      val c = overlayCanvas
+      c.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+
+      val p = overlayPaint
+      p.reset()
+      p.isAntiAlias = true
+      if (cap.blackFade > 0.005f) {
+        p.style = Paint.Style.FILL
+        p.color = Color.argb((cap.blackFade.coerceIn(0f, 1f) * 255).toInt(), 3, 5, 7)
+        c.drawRect(0f, 0f, overlayW.toFloat(), overlayH.toFloat(), p)
+      }
+
+      // Dynamic 2.39:1 cinema letterbox bars that pulse subtly with impact beats
+      val barH = (overlayH * 0.115f * cap.barScale.coerceIn(0.9f, 1.45f))
       p.style = Paint.Style.FILL
-      p.color = Color.argb((cap.blackFade.coerceIn(0f, 1f) * 255).toInt(), 3, 5, 7)
-      c.drawRect(0f, 0f, overlayW.toFloat(), overlayH.toFloat(), p)
-    }
+      p.color = Color.rgb(4, 6, 8)
+      c.drawRect(0f, 0f, overlayW.toFloat(), barH, p)
+      c.drawRect(0f, overlayH - barH, overlayW.toFloat(), overlayH.toFloat(), p)
 
-    // Dynamic 2.39:1 cinema letterbox bars that pulse subtly with impact beats
-    val barH = (overlayH * 0.115f * cap.barScale.coerceIn(0.9f, 1.45f))
-    p.style = Paint.Style.FILL
-    p.color = Color.rgb(4, 6, 8)
-    c.drawRect(0f, 0f, overlayW.toFloat(), barH, p)
-    c.drawRect(0f, overlayH - barH, overlayW.toFloat(), overlayH.toFloat(), p)
+      // Glowing phosphor hairline inside bars
+      val lineAlpha = (72 + (cap.pulseEnergy * 120f).toInt()).coerceIn(60, 220)
+      val ar = Color.red(cap.accentColor)
+      val ag = Color.green(cap.accentColor)
+      val ab = Color.blue(cap.accentColor)
+      p.color = Color.argb(lineAlpha, ar, ag, ab)
+      c.drawRect(0f, barH - 2f * sScale, overlayW.toFloat(), barH, p)
+      c.drawRect(0f, overlayH - barH, overlayW.toFloat(), overlayH - barH + 2f * sScale, p)
 
-    // Glowing phosphor hairline inside bars
-    val lineAlpha = (72 + (cap.pulseEnergy * 120f).toInt()).coerceIn(60, 220)
-    val ar = Color.red(cap.accentColor)
-    val ag = Color.green(cap.accentColor)
-    val ab = Color.blue(cap.accentColor)
-    p.color = Color.argb(lineAlpha, ar, ag, ab)
-    c.drawRect(0f, barH - 2f, overlayW.toFloat(), barH, p)
-    c.drawRect(0f, overlayH - barH, overlayW.toFloat(), overlayH - barH + 2f, p)
+      // Top bar VHS REC + Timecode + Act indicator
+      p.typeface = monoTypeface
+      p.textSize = 15f * sScale
+      val recBlink = (t * 2.5f).toInt() % 2 == 0
+      if (recBlink) {
+        p.color = Color.rgb(255, 82, 82)
+        c.drawCircle(36f * sScale, barH * 0.5f, 5.5f * sScale, p)
+      }
+      p.color = Color.rgb(230, 236, 239)
+      val totalSec = TrailerSoundtrack.DURATION_SEC.toInt()
+      val secWhole = t.toInt().coerceIn(0, totalSec)
+      val tenths = ((t - secWhole) * 10f).toInt().coerceIn(0, 9)
+      val recKey = secWhole * 10 + tenths
+      if (recKey != lastRecSecondTenths) {
+        lastRecSecondTenths = recKey
+        val mm = secWhole / 60
+        val ss = secWhole % 60
+        val totMm = totalSec / 60
+        val totSs = totalSec % 60
+        cachedRecLabel = "REC  %02d:%02d.%d / %02d:%02d".format(mm, ss, tenths, totMm, totSs)
+      }
+      c.drawText(cachedRecLabel, 52f * sScale, barH * 0.5f + 5f * sScale, p)
 
-    // Top bar VHS REC + Timecode + Act indicator
-    p.typeface = monoTypeface
-    p.textSize = 15f
-    val recBlink = (t * 2.5f).toInt() % 2 == 0
-    if (recBlink) {
-      p.color = Color.rgb(255, 82, 82)
-      c.drawCircle(36f, barH * 0.5f, 5.5f, p)
-    }
-    p.color = Color.rgb(230, 236, 239)
-    val secWhole = t.toInt().coerceIn(0, 60)
-    val tenths = ((t - secWhole) * 10f).toInt().coerceIn(0, 9)
-    val mm = secWhole / 60
-    val ss = secWhole % 60
-    c.drawText("REC  %02d:%02d.%d / 01:00".format(mm, ss, tenths), 52f, barH * 0.5f + 5f, p)
+      p.textAlign = Paint.Align.RIGHT
+      p.color = Color.rgb(162, 182, 196)
+      c.drawText("FREKANS-0 // ${cap.actLabel}", overlayW - 28f * sScale, barH * 0.5f + 5f * sScale, p)
+      p.textAlign = Paint.Align.LEFT
 
-    p.textAlign = Paint.Align.RIGHT
-    p.color = Color.rgb(162, 182, 196)
-    c.drawText("FREKANS-0 // ${cap.actLabel}", overlayW - 28f, barH * 0.5f + 5f, p)
-    p.textAlign = Paint.Align.LEFT
-
-    // Bottom bar live reactive audio spectrum visualizer
-    val barCount = 26
-    val specCenterX = overlayW * 0.5f
-    val specBaseY = overlayH - barH * 0.5f
-    for (i in 0 until barCount) {
-      val norm = (i - barCount * 0.5f) / (barCount * 0.5f)
-      val wave = 0.25f + 0.75f * abs(sin(t * (9.5f + i * 0.7f) + i * 0.65f))
-      val hAmp = (3f + wave * (5f + cap.pulseEnergy * 16f)) * (1f - norm * norm * 0.45f)
-      val bx = specCenterX + (i - barCount * 0.5f) * 11f
+      // Bottom bar live reactive audio spectrum visualizer
+      val barCount = 26
+      val specCenterX = overlayW * 0.5f
+      val specBaseY = overlayH - barH * 0.5f
       p.color = Color.argb(175, ar, ag, ab)
-      c.drawRect(bx, specBaseY - hAmp, bx + 6f, specBaseY + hAmp, p)
-    }
-
-    // Kinetic Cinema Title Card (slide-in overshoot + expanding accent rule + wipe exit)
-    if (cap.alpha > 0.02f && (cap.title.isNotEmpty() || cap.subtitle.isNotEmpty())) {
-      val aInt = (cap.alpha.coerceIn(0f, 1f) * 255).toInt()
-      val inEase = easeOutBack(cap.titleProgress)
-      val outEase = smooth(cap.exitProgress)
-      val jitterX = if (cap.titleProgress < 0.45f && cap.glitchBurst > 0.1f) {
-        sin(t * 75f) * 7f * cap.glitchBurst
-      } else {
-        0f
+      for (i in 0 until barCount) {
+        val norm = (i - barCount * 0.5f) / (barCount * 0.5f)
+        val wave = 0.25f + 0.75f * abs(sin(t * (9.5f + i * 0.7f) + i * 0.65f))
+        val hAmp = (3f + wave * (5f + cap.pulseEnergy * 16f)) * (1f - norm * norm * 0.45f) * sScale
+        val bx = specCenterX + (i - barCount * 0.5f) * 11f * sScale
+        c.drawRect(bx, specBaseY - hAmp, bx + 6f * sScale, specBaseY + hAmp, p)
       }
 
-      if (cap.centered) {
-        val scale = (0.86f + 0.14f * inEase) * (1f + outEase * 0.08f)
-        c.save()
-        c.translate(overlayW * 0.5f + jitterX, overlayH * 0.50f)
-        c.scale(scale, scale)
+      // Kinetic Cinema Title Card (no slow CPU blur setShadowLayer — fast crisp drop-shadow draw)
+      if (cap.alpha > 0.02f && (cap.title.isNotEmpty() || cap.subtitle.isNotEmpty())) {
+        val aInt = (cap.alpha.coerceIn(0f, 1f) * 255).toInt()
+        val inEase = easeOutBack(cap.titleProgress)
+        val outEase = smooth(cap.exitProgress)
+        val jitterX = if (cap.titleProgress < 0.45f && cap.glitchBurst > 0.1f) {
+          sin(t * 75f) * 7f * cap.glitchBurst * sScale
+        } else {
+          0f
+        }
+        val dropCol = Color.argb((aInt * 0.85f).toInt(), 0, 0, 0)
+        val dropOff = 2.2f * sScale
 
-        // Atmospheric backdrop band + animated expanding divider line
-        p.shader = LinearGradient(
-          0f, -86f, 0f, 86f,
-          intArrayOf(Color.TRANSPARENT, Color.argb((aInt * 0.78f).toInt(), 6, 9, 13), Color.TRANSPARENT),
-          floatArrayOf(0f, 0.5f, 1f),
-          Shader.TileMode.CLAMP,
-        )
-        c.drawRect(-overlayW * 0.5f, -86f, overlayW * 0.5f, 86f, p)
-        p.shader = null
+        if (cap.centered) {
+          val scale = (0.86f + 0.14f * inEase) * (1f + outEase * 0.08f)
+          c.save()
+          c.translate(overlayW * 0.5f + jitterX, overlayH * 0.50f)
+          c.scale(scale, scale)
 
-        val ruleHalf = (overlayW * 0.34f) * cap.titleProgress.coerceIn(0.05f, 1f)
-        p.color = Color.argb((aInt * 0.85f).toInt(), ar, ag, ab)
-        c.drawRect(-ruleHalf, 12f, ruleHalf, 15f, p)
+          val bandAlpha = (aInt * 0.78f).toInt()
+          if (cachedCenterShade == null || abs(bandAlpha - cachedCenterShadeAlpha) > 6) {
+            cachedCenterShadeAlpha = bandAlpha
+            cachedCenterShade = LinearGradient(
+              0f, -86f * sScale, 0f, 86f * sScale,
+              intArrayOf(Color.TRANSPARENT, Color.argb(bandAlpha, 6, 9, 13), Color.TRANSPARENT),
+              floatArrayOf(0f, 0.5f, 1f),
+              Shader.TileMode.CLAMP,
+            )
+          }
+          p.shader = cachedCenterShade
+          c.drawRect(-overlayW * 0.5f, -86f * sScale, overlayW * 0.5f, 86f * sScale, p)
+          p.shader = null
 
-        p.textAlign = Paint.Align.CENTER
-        p.typeface = titleTypeface
-        p.isFakeBoldText = true
-        p.textSize = if (t >= 55f) 54f else 43f
-        p.color = Color.argb(aInt, 236, 244, 248)
-        p.setShadowLayer(14f, 0f, 2f, Color.argb(aInt, 0, 0, 0))
-        c.drawText(cap.title, 0f, -4f, p)
+          val ruleHalf = (overlayW * 0.34f) * cap.titleProgress.coerceIn(0.05f, 1f)
+          p.color = Color.argb((aInt * 0.85f).toInt(), ar, ag, ab)
+          c.drawRect(-ruleHalf, 12f * sScale, ruleHalf, 15f * sScale, p)
 
-        if (cap.subtitle.isNotEmpty()) {
-          p.typeface = monoTypeface
+          p.textAlign = Paint.Align.CENTER
+          p.typeface = titleTypeface
           p.isFakeBoldText = true
-          p.textSize = 18f
+          p.textSize = (if (t >= 65.5f) 54f else 43f) * sScale
+          p.color = dropCol
+          c.drawText(cap.title, dropOff, -4f * sScale + dropOff, p)
+          p.color = Color.argb(aInt, 236, 244, 248)
+          c.drawText(cap.title, 0f, -4f * sScale, p)
+
+          if (cap.subtitle.isNotEmpty()) {
+            p.typeface = monoTypeface
+            p.isFakeBoldText = true
+            p.textSize = 18f * sScale
+            p.color = dropCol
+            c.drawText(cap.subtitle, dropOff, 44f * sScale + dropOff, p)
+            p.color = Color.argb(aInt, ar, ag, ab)
+            c.drawText(cap.subtitle, 0f, 44f * sScale, p)
+          }
+          c.restore()
+        } else {
+          val slideOffset = ((1f - inEase) * -86f + outEase * 120f) * sScale + jitterX
+          val leftX = 48f * sScale + slideOffset
+          val baseY = overlayH - barH - 26f * sScale
+
+          val bandAlpha = (aInt * 0.78f).toInt()
+          if (cachedLeftShade == null || abs(bandAlpha - cachedLeftShadeAlpha) > 6 || abs(baseY - cachedLeftShadeBaseY) > 4f) {
+            cachedLeftShadeAlpha = bandAlpha
+            cachedLeftShadeBaseY = baseY
+            cachedLeftShade = LinearGradient(
+              0f, baseY - 80f * sScale, overlayW * 0.76f, baseY - 80f * sScale,
+              Color.argb(bandAlpha, 5, 8, 12),
+              Color.TRANSPARENT,
+              Shader.TileMode.CLAMP,
+            )
+          }
+          p.shader = cachedLeftShade
+          c.drawRect(0f, baseY - 80f * sScale, overlayW * 0.76f, baseY + 18f * sScale, p)
+          p.shader = null
+
+          val barExpand = cap.titleProgress.coerceIn(0f, 1f)
           p.color = Color.argb(aInt, ar, ag, ab)
-          c.drawText(cap.subtitle, 0f, 44f, p)
+          c.drawRect(leftX - 16f * sScale, baseY - 64f * sScale, leftX - 10f * sScale, baseY + 6f * sScale, p)
+          c.drawRect(leftX, baseY - 14f * sScale, leftX + 340f * sScale * barExpand, baseY - 11.5f * sScale, p)
+
+          p.textAlign = Paint.Align.LEFT
+          p.typeface = titleTypeface
+          p.isFakeBoldText = true
+          p.textSize = 37f * sScale
+          p.color = dropCol
+          c.drawText(cap.title, leftX + dropOff, baseY - 26f * sScale + dropOff, p)
+          p.color = Color.argb(aInt, 238, 245, 248)
+          c.drawText(cap.title, leftX, baseY - 26f * sScale, p)
+
+          if (cap.subtitle.isNotEmpty()) {
+            p.typeface = monoTypeface
+            p.isFakeBoldText = false
+            p.textSize = 16f * sScale
+            p.color = dropCol
+            c.drawText(cap.subtitle, leftX + dropOff, baseY + 6f * sScale + dropOff, p)
+            p.color = Color.argb(aInt, ar, ag, ab)
+            c.drawText(cap.subtitle, leftX, baseY + 6f * sScale, p)
+          }
         }
-        p.clearShadowLayer()
-        c.restore()
-      } else {
-        // Kinetic lower-left survival horror title slam with lateral motion
-        val slideOffset = (1f - inEase) * -86f + outEase * 120f + jitterX
-        val leftX = 48f + slideOffset
-        val baseY = overlayH - barH - 26f
-
-        p.shader = LinearGradient(
-          0f, baseY - 80f, overlayW * 0.76f, baseY - 80f,
-          Color.argb((aInt * 0.78f).toInt(), 5, 8, 12),
-          Color.TRANSPARENT,
-          Shader.TileMode.CLAMP,
-        )
-        c.drawRect(0f, baseY - 80f, overlayW * 0.76f, baseY + 18f, p)
-        p.shader = null
-
-        // Vertical kinetic bar & horizontal progress underline
-        val barExpand = cap.titleProgress.coerceIn(0f, 1f)
-        p.color = Color.argb(aInt, ar, ag, ab)
-        c.drawRect(leftX - 16f, baseY - 64f, leftX - 10f, baseY + 6f, p)
-        c.drawRect(leftX, baseY - 14f, leftX + 340f * barExpand, baseY - 11.5f, p)
-
-        p.textAlign = Paint.Align.LEFT
-        p.typeface = titleTypeface
-        p.isFakeBoldText = true
-        p.textSize = 37f
-        p.color = Color.argb(aInt, 238, 245, 248)
-        p.setShadowLayer(10f, 0f, 2f, Color.argb(aInt, 0, 0, 0))
-        c.drawText(cap.title, leftX, baseY - 26f, p)
-
-        if (cap.subtitle.isNotEmpty()) {
-          p.typeface = monoTypeface
-          p.isFakeBoldText = false
-          p.textSize = 16f
-          p.color = Color.argb(aInt, ar, ag, ab)
-          c.drawText(cap.subtitle, leftX, baseY + 6f, p)
-        }
-        p.clearShadowLayer()
       }
     }
 
-    // Upload Bitmap cleanly and composite over FBO 0 with GPU transition shaders
+    // Upload Bitmap cleanly (only when redrawn) and composite over FBO 0 with GPU transition shaders
     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     GLES30.glViewport(0, 0, screenW, screenH)
     GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -1350,7 +1729,7 @@ class TrailerSceneEngine(
     if (!overlayTexAllocated) {
       GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, overlayBmp, 0)
       overlayTexAllocated = true
-    } else {
+    } else if (needsRedraw) {
       GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, overlayBmp)
     }
 
@@ -1374,6 +1753,7 @@ class TrailerSceneEngine(
   private fun disposeGlOnly() {
     glInitialized = false
     arrivalDiorama = null
+    heliRenderer = null
     overlayQuad?.dispose()
     overlayQuad = null
     if (overlayTexId != 0) {
@@ -1391,6 +1771,15 @@ class TrailerSceneEngine(
   }
 
   companion object {
+    private val OPEN_DOOR_IDS = hashSetOf(
+      "door_ward",
+      "door_medlab_n",
+      "door_server_n",
+      "door_morg_w",
+      "door_gen_n",
+    )
+    private val AIRLOCK_FX_XS = floatArrayOf(-1.8f, 0f, 1.8f)
+
     private const val OVERLAY_VERT = """#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aPos;

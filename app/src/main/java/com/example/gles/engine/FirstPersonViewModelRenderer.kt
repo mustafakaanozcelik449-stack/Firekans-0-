@@ -73,7 +73,11 @@ class FirstPersonViewModelRenderer {
     reachKind = kind
     reachCardLevel = cardLevel
     reachTimer = 0f
-    reachDuration = if (kind == "KEYCARD") 0.56f else 0.44f
+    reachDuration = when (kind) {
+      "KEYCARD" -> 0.32f
+      "DOOR" -> 0.34f
+      else -> 0.40f
+    }
     reachActive = true
     reachApexFired = false
     reachOnApex = onApex

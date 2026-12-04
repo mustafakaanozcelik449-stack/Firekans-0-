@@ -882,7 +882,7 @@ object StationMap {
         val lz = dx * sin + dz * cos
         if (testBoxCollision(lx, lz, radius, -2.8f, -1.42f, -0.32f, 0.32f)) return true
         if (testBoxCollision(lx, lz, radius, 1.42f, 2.8f, -0.32f, 0.32f)) return true
-        if (d.openProgress < 0.72f && testBoxCollision(lx, lz, radius, -1.42f, 1.42f, -0.15f, 0.15f)) {
+        if (d.openProgress < 0.55f && testBoxCollision(lx, lz, radius, -1.42f, 1.42f, -0.15f, 0.15f)) {
           return true
         }
       }

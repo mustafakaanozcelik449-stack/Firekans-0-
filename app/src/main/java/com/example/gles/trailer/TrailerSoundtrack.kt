@@ -16,19 +16,36 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 import kotlin.random.Random
 
+import java.lang.ref.SoftReference
+
 /**
- * Deterministic 60-second stereo PCM16 soundtrack & SFX synthesizer for the Frekans-0 trailer.
+ * Deterministic 78-second stereo PCM16 soundtrack & SFX synthesizer for the Frekans-0 trailer.
  * Generates sample-exact audio at 44.1kHz stereo so both the live GL preview AudioTrack
- * and the offline MediaCodec AAC encoder stay 100% locked to the 7-act storyboard timeline.
+ * and the offline MediaCodec AAC encoder stay 100% locked to the 8-act storyboard timeline.
  */
 object TrailerSoundtrack {
   const val SAMPLE_RATE = 44_100
   const val CHANNELS = 2
-  const val DURATION_SEC = 60.0f
-  const val TOTAL_FRAMES = SAMPLE_RATE * 60 // 2,646,000 stereo frames
+  const val DURATION_SEC = 78.0f
+  const val TOTAL_FRAMES = SAMPLE_RATE * 78 // 3,439,800 stereo frames
   private const val TWO_PI = (2.0 * PI).toFloat()
 
+  @Volatile
+  private var cachedPcmRef: SoftReference<ShortArray>? = null
+
+  fun getOrSynthesize(onProgress: ((Float) -> Unit)? = null): ShortArray {
+    cachedPcmRef?.get()?.let { existing ->
+      onProgress?.invoke(1f)
+      return existing
+    }
+    return synthesize(onProgress)
+  }
+
   fun synthesize(onProgress: ((Float) -> Unit)? = null): ShortArray {
+    cachedPcmRef?.get()?.let { existing ->
+      onProgress?.invoke(1f)
+      return existing
+    }
     val bufL = FloatArray(TOTAL_FRAMES)
     val bufR = FloatArray(TOTAL_FRAMES)
     val canvas = StereoSynthCanvas(bufL, bufR, SAMPLE_RATE)
@@ -225,15 +242,81 @@ object TrailerSoundtrack {
     canvas.addWhoosh(54.72f, 0.28f, startHz = 300f, endHz = 3600f, gain = 0.44f, pan = 0f)
 
     // =========================================================================
-    // ACT 7 (55..60s): Title Card Slam & Dark Harmonic Resolve
+    // ACT 7 (55..65.5s): Airlock Blast-Gate Opening, Sprint & Helicopter Extraction
     // =========================================================================
-    canvas.addOsc(55.0f, 3.6f, 110f, 26f, Wave.SINE, 0.74f, pan = 0f, attack = 0.006f, release = 3.2f)
-    canvas.addBandNoise(55.0f, 1.1f, 650f, 0.8f, 0.38f, pan = 0f, attack = 0.004f, release = 0.95f)
-    canvas.addOsc(55.05f, 4.7f, 73.4f, 73.4f, Wave.SINE, 0.24f, pan = -0.25f, attack = 0.2f, release = 1.8f)
-    canvas.addOsc(55.05f, 4.7f, 110.0f, 110.0f, Wave.TRI, 0.15f, pan = 0.25f, attack = 0.3f, release = 1.9f)
-    canvas.addOsc(55.2f, 4.5f, 174.6f, 173.8f, Wave.SINE, 0.10f, pan = -0.4f, attack = 0.5f, release = 1.8f)
-    canvas.addHeartbeat(56.5f, gain = 0.36f)
-    canvas.addHeartbeat(58.0f, gain = 0.28f)
+    // Pneumatic airlock unlock chime + heavy blast door hydraulic rise (55.0..58.2s)
+    canvas.addOsc(55.0f, 1.8f, 118f, 28f, Wave.SINE, 0.72f, pan = 0f, attack = 0.005f, release = 1.5f)
+    canvas.addOsc(55.08f, 0.22f, 660f, 990f, Wave.SINE, 0.22f, pan = 0f, attack = 0.005f, release = 0.16f)
+    canvas.addBandNoise(55.20f, 2.5f, 520f, 0.9f, 0.34f, pan = 0f, attack = 0.12f, release = 0.9f)
+    canvas.addOsc(55.25f, 2.4f, 68f, 145f, Wave.SAW, 0.22f, pan = 0f, attack = 0.15f, release = 0.7f)
+
+    // Sprint footsteps & driving 150 BPM escape pulse (55.4..64.8s)
+    var escT = 55.4f
+    var escIdx = 0
+    while (escT < 64.9f) {
+      val accent = escIdx % 2 == 0
+      canvas.addOsc(escT, 0.18f, 104f, 32f, Wave.SINE, if (accent) 0.54f else 0.36f, pan = 0f, attack = 0.004f, release = 0.14f)
+      canvas.addBandNoise(escT + 0.16f, 0.09f, 1800f, 1.3f, 0.20f, pan = if (escIdx % 2 == 0) -0.35f else 0.35f, attack = 0.004f, release = 0.07f)
+      escT += 0.38f
+      escIdx++
+    }
+
+    // Hangar evacuation sirens & rising helicopter rotor wash (58.0..65.5s)
+    var hAlarmT = 56.0f
+    while (hAlarmT < 64.0f) {
+      canvas.addOsc(hAlarmT, 0.75f, 820f, 560f, Wave.SAW, 0.14f, pan = -0.4f, attack = 0.04f, release = 0.25f)
+      hAlarmT += 2.1f
+    }
+    var rotorT = 58.2f
+    while (rotorT < 65.4f) {
+      val k = ((rotorT - 58.2f) / 7.2f).coerceIn(0f, 1f)
+      val g = 0.14f + k * 0.28f
+      canvas.addOsc(rotorT, 0.055f, 64f, 40f, Wave.TRI, g * 1.25f, pan = sin(rotorT * 2.2f) * 0.35f, attack = 0.003f, release = 0.045f)
+      canvas.addBandNoise(rotorT, 0.048f, 420f + k * 340f, 1.1f, g * 0.85f, pan = sin(rotorT * 2.2f) * 0.35f, attack = 0.003f, release = 0.038f)
+      rotorT += 0.072f
+    }
+
+    // Covering carbine shots in Act 7b (61.4s, 62.2s) + whip transition to Helipad (64.25s)
+    canvas.addBandNoise(61.40f, 0.22f, 1720f, 1.2f, 0.44f, pan = -0.22f, attack = 0.002f, release = 0.18f)
+    canvas.addOsc(61.40f, 0.12f, 210f, 52f, Wave.SAW, 0.30f, pan = -0.22f, attack = 0.002f, release = 0.09f)
+    canvas.addBandNoise(62.20f, 0.22f, 1720f, 1.2f, 0.44f, pan = 0.20f, attack = 0.002f, release = 0.18f)
+    canvas.addOsc(62.20f, 0.12f, 210f, 52f, Wave.SAW, 0.30f, pan = 0.20f, attack = 0.002f, release = 0.09f)
+    canvas.addWhoosh(64.25f, 0.38f, startHz = 280f, endHz = 3400f, gain = 0.46f, pan = 0f)
+
+    // =========================================================================
+    // ACT 7c (64.6..71.5s): Helicopter Turbine Spool-Up, Liftoff & Banking Departure
+    // =========================================================================
+    // Twin-turbine jet whine spooling up from pad idle to climb thrust
+    canvas.addOsc(64.60f, 6.80f, 155f, 440f, Wave.SAW, 0.14f, pan = -0.12f, attack = 0.45f, release = 1.6f)
+    canvas.addOsc(64.60f, 6.80f, 310f, 880f, Wave.SINE, 0.09f, pan = 0.12f, attack = 0.60f, release = 1.6f)
+    // Liftoff ground-effect bass surge (66.3s) + banking flyover air-rush (68.2..71.4s)
+    canvas.addOsc(66.30f, 2.2f, 92f, 34f, Wave.SINE, 0.66f, pan = 0f, attack = 0.18f, release = 1.6f)
+    canvas.addWhoosh(68.20f, 2.9f, startHz = 220f, endHz = 1650f, gain = 0.42f, pan = -0.25f)
+
+    // Heavy 4-blade helicopter rotor chop panning across sky as chopper climbs away
+    var flyRotorT = 65.40f
+    while (flyRotorT < 71.45f) {
+      val k = ((flyRotorT - 65.40f) / 6.05f).coerceIn(0f, 1f)
+      val chopGain = if (k < 0.72f) 0.26f + k * 0.16f else 0.38f * (1f - (k - 0.72f) / 0.28f)
+      val chopPan = (-0.15f - 0.40f * k) + sin(flyRotorT * 3.1f) * 0.18f
+      canvas.addOsc(flyRotorT, 0.052f, 66f - k * 14f, 36f, Wave.TRI, chopGain * 1.25f, pan = chopPan, attack = 0.003f, release = 0.042f)
+      canvas.addBandNoise(flyRotorT, 0.046f, 480f - k * 160f, 1.0f, chopGain * 0.90f, pan = chopPan, attack = 0.003f, release = 0.036f)
+      flyRotorT += 0.062f
+    }
+
+    // Whip transition into Act 8 Logo Slam (71.15s)
+    canvas.addWhoosh(71.10f, 0.42f, startHz = 280f, endHz = 3600f, gain = 0.48f, pan = 0f)
+
+    // =========================================================================
+    // ACT 8 (71.5..78.0s): Title Card Slam & Dark Harmonic Resolve
+    // =========================================================================
+    canvas.addOsc(71.5f, 3.8f, 114f, 26f, Wave.SINE, 0.76f, pan = 0f, attack = 0.006f, release = 3.4f)
+    canvas.addBandNoise(71.5f, 1.1f, 650f, 0.8f, 0.38f, pan = 0f, attack = 0.004f, release = 0.95f)
+    canvas.addOsc(71.55f, 5.4f, 73.4f, 73.4f, Wave.SINE, 0.24f, pan = -0.25f, attack = 0.2f, release = 2.0f)
+    canvas.addOsc(71.55f, 5.4f, 110.0f, 110.0f, Wave.TRI, 0.15f, pan = 0.25f, attack = 0.3f, release = 2.1f)
+    canvas.addOsc(71.7f, 5.2f, 174.6f, 173.8f, Wave.SINE, 0.10f, pan = -0.4f, attack = 0.5f, release = 2.0f)
+    canvas.addHeartbeat(73.4f, gain = 0.36f)
+    canvas.addHeartbeat(75.3f, gain = 0.26f)
 
     onProgress?.invoke(0.86f)
 
@@ -258,6 +341,7 @@ object TrailerSoundtrack {
       outPcm[i * 2 + 1] = (limR.coerceIn(-0.99f, 0.99f) * 32767f).toInt().toShort()
     }
     onProgress?.invoke(1.0f)
+    cachedPcmRef = SoftReference(outPcm)
     return outPcm
   }
 
@@ -559,6 +643,9 @@ class TrailerAudioPlayer(
     }
     runCatching { track?.flush() }
   }
+
+  fun currentCursorSec(): Float =
+    (cursorFrame.toFloat() / sampleRate).coerceIn(0f, TrailerSoundtrack.DURATION_SEC)
 
   @Synchronized
   fun dispose() {

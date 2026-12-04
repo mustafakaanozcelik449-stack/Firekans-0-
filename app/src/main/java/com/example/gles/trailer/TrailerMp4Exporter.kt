@@ -59,7 +59,7 @@ data class TrailerExportProgress(
   val fraction: Float,
   val phaseLabel: String,
   val frameIndex: Int = 0,
-  val totalFrames: Int = 1800,
+  val totalFrames: Int = 30 * TrailerSoundtrack.DURATION_SEC.toInt(),
 )
 
 data class TrailerExportResult(
@@ -69,14 +69,14 @@ data class TrailerExportResult(
   val sizeBytes: Long,
   val width: Int,
   val height: Int,
-  val durationSec: Int = 60,
+  val durationSec: Int = TrailerSoundtrack.DURATION_SEC.toInt(),
 )
 
 class TrailerExportCancelledException : RuntimeException("Video oluşturma kullanıcı tarafından iptal edildi.")
 
 /**
  * Programmatic offscreen 3D OpenGL ES + Hardware MediaCodec H.264/AAC MP4 generator.
- * Renders all 1,800 frames (60s @ 30fps) without needing screen capture permissions or
+ * Renders all frames (72s @ 30fps) without needing screen capture permissions or
  * broad storage permissions (uses Scoped MediaStore on API 29+ and FileProvider on API 24-28).
  */
 object TrailerMp4Exporter {
@@ -91,7 +91,7 @@ object TrailerMp4Exporter {
     cancelFlag: AtomicBoolean,
     onProgress: (TrailerExportProgress) -> Unit,
   ): TrailerExportResult {
-    val totalFrames = quality.fps * 60
+    val totalFrames = quality.fps * TrailerSoundtrack.DURATION_SEC.toInt()
     val workDir = File(context.cacheDir, "trailers").apply { mkdirs() }
     val videoTmp = File(workDir, "video_track_${System.currentTimeMillis()}.mp4")
     val audioTmp = File(workDir, "audio_track_${System.currentTimeMillis()}.mp4")
@@ -247,7 +247,7 @@ object TrailerMp4Exporter {
     val width = quality.width
     val height = quality.height
     val fps = quality.fps
-    val totalFrames = fps * 60
+    val totalFrames = fps * TrailerSoundtrack.DURATION_SEC.toInt()
 
     val videoFormat = MediaFormat.createVideoFormat(VIDEO_MIME, width, height).apply {
       setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)

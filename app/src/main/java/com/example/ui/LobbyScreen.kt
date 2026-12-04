@@ -628,8 +628,8 @@ fun LobbyScreen(
             )
 
             ModeActionCard(
-              title = "TANITIM VİDEOSU (60 SN • MP4)",
-              subtitle = "Gerçek 3D sığınaktan müzikli 1 dakikalık sinematik fragmanı izle ve MP4 olarak kaydet.",
+              title = "TANITIM VİDEOSU (72 SN • MP4)",
+              subtitle = "Gerçek 3D sığınaktan tahliye finali dahil müzikli sinematik fragmanı izle ve MP4 kaydet.",
               badge = "VİDEO STÜDYOSU",
               accentColor = AlarmCrimson,
               icon = Icons.Default.Movie,
@@ -736,8 +736,8 @@ fun LobbyScreen(
             onClick = onStartOffline,
           )
           ModeActionCard(
-            title = "TANITIM VİDEOSU (60 SN • MP4)",
-            subtitle = "Müzikli 1 dakikalık 3D sinematik fragmanı izle ve MP4 oluştur.",
+            title = "TANITIM VİDEOSU (72 SN • MP4)",
+            subtitle = "Tahliye finali dahil müzikli 3D sinematik fragmanı izle ve MP4 oluştur.",
             badge = "VİDEO STÜDYOSU",
             accentColor = AlarmCrimson,
             icon = Icons.Default.Movie,

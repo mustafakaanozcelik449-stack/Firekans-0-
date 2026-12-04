@@ -332,6 +332,7 @@ class NativeGameEngine(
   private var wasSafeZoneLastTick = true
 
   init {
+    audio.setAssetManager(context.applicationContext.assets)
     glRenderer.worldRenderer.setMemoryTier(memoryTier)
     glRenderer.worldRenderer.assetManager = context.applicationContext.assets
     applySettings(initialConfig)
@@ -978,16 +979,23 @@ class NativeGameEngine(
       }
     }
 
-    // Animate doors, airlock & locker doors smoothly
+    // Animate bi-parting sliding doors, airlock & locker doors smoothly so center-split retract is visible
     for (d in worldState.doors) {
       val tgt = if (d.isOpen) 1f else 0f
-      if (abs(d.openProgress - tgt) > 0.005f) {
-        d.openProgress += (tgt - d.openProgress) * min(1f, dt * 5.2f)
+      val diffDoor = tgt - d.openProgress
+      if (abs(diffDoor) > 0.005f) {
+        val rate = if (d.isOpen) 5.4f else 4.6f
+        d.openProgress += diffDoor * min(1f, dt * rate)
+      } else {
+        d.openProgress = tgt
       }
     }
     val airTarget = if (worldState.airlockOpen) 1f else 0f
-    if (abs(worldState.airlockProgress - airTarget) > 0.004f) {
-      worldState.airlockProgress += (airTarget - worldState.airlockProgress) * min(1f, dt * 2.2f)
+    val diffAir = airTarget - worldState.airlockProgress
+    if (abs(diffAir) > 0.005f) {
+      worldState.airlockProgress += diffAir * min(1f, dt * 4.0f)
+    } else {
+      worldState.airlockProgress = airTarget
     }
     for (lk in worldState.lockers) {
       if (lk.swingTimer > 0f) {
@@ -2082,26 +2090,31 @@ class NativeGameEngine(
         val door = worldState.doors.firstOrNull { it.id == prompt.targetId } ?: return
         if (!door.unlocked) {
           if (keycardLevel >= door.reqKeycard) {
-            viewModel.triggerReach("KEYCARD", door.reqKeycard) {
-              unlockDoorAndGroup(door)
-              incMetric("doorsUnlocked", 1L)
-              incMetric("doorsOpened", 1L)
-              audio.playKeycardScan(true)
-              audio.playDoorSound(opening = true, denied = false, worldX = door.x, worldZ = door.z)
-              haptics.trigger("door_swing", 1.0f)
-              showBanner("${door.title} kilidi açıldı!", 2.4f)
-              sendActionToNet("DOOR_TOGGLE", door.id)
-            }
+            viewModel.triggerReach("KEYCARD", door.reqKeycard)
+            unlockDoorAndGroup(door)
+            incMetric("doorsUnlocked", 1L)
+            incMetric("doorsOpened", 1L)
+            audio.playKeycardScan(true)
+            audio.playDoorSound(opening = true, denied = false, worldX = door.x, worldZ = door.z)
+            haptics.trigger("door_swing", 1.0f)
+            emitDoorEffect(door, unlockedBurst = true, isOpening = true)
+            showBanner("${door.title} kilidi açıldı!", 2.4f)
+            sendActionToNet("DOOR_TOGGLE", door.id)
           } else {
+            val rx = door.x + cos(door.rotY) * 1.58f
+            val rz = door.z - sin(door.rotY) * 1.58f
+            particles.emitSparks(rx, 1.48f, rz, 0xff3b30, 8, 0.7f)
             audio.playDoorSound(opening = false, denied = true, worldX = door.x, worldZ = door.z)
             haptics.trigger("door_locked", 1.1f)
             showBanner("Erişim Reddedildi! Seviye ${door.reqKeycard} Kart gerekiyor.", 2.6f)
           }
         } else {
           door.isOpen = !door.isOpen
+          viewModel.triggerReach("DOOR")
           if (door.isOpen) incMetric("doorsOpened", 1L)
           audio.playDoorSound(opening = door.isOpen, denied = false, worldX = door.x, worldZ = door.z)
           haptics.trigger("door_swing", 0.85f)
+          emitDoorEffect(door, unlockedBurst = false, isOpening = door.isOpen)
           sendActionToNet("DOOR_TOGGLE", door.id)
         }
       }
@@ -2112,6 +2125,34 @@ class NativeGameEngine(
       }
     }
     publishHudNow()
+  }
+
+  private fun emitDoorEffect(door: DoorEntity, unlockedBurst: Boolean, isOpening: Boolean) {
+    val c = cos(door.rotY)
+    val s = sin(door.rotY)
+    val readerX = door.x + c * 1.52f
+    val readerZ = door.z - s * 1.52f
+    val seamColor = if (unlockedBurst) {
+      if (door.reqKeycard >= 2) 0x39ff88 else 0x40e8ff
+    } else {
+      0xb8d4e0
+    }
+    if (unlockedBurst) {
+      particles.emitSparks(readerX, 1.48f, readerZ, seamColor, 16, 1.15f)
+      particles.emitShockwaveRing(door.x, 0.25f, door.z, seamColor, 9.5f)
+    }
+    if (isOpening) {
+      // Sparks along the center parting seam (bottom, mid, top hydraulic track)
+      particles.emitSparks(door.x, 1.45f, door.z, 0xffb84d, 10, 0.90f)
+      particles.emitSparks(door.x, 2.55f, door.z, seamColor, 8, 0.75f)
+    }
+    // Hydraulic steam hiss spraying outward along the left & right slide tracks
+    for (lat in floatArrayOf(-1.05f, -0.35f, 0.35f, 1.05f)) {
+      val px = door.x + c * lat
+      val pz = door.z - s * lat
+      particles.emitSmoke(px, 0.45f, pz, 0xc4dce6, size = 0.65f, vy = 0.85f)
+      particles.emitSmoke(px, 1.85f, pz, 0xc4dce6, size = 0.55f, vy = 0.45f)
+    }
   }
 
   private fun unlockDoorAndGroup(door: DoorEntity) {
@@ -2296,14 +2337,21 @@ class NativeGameEngine(
     if (code.trim() == worldState.exitCode) {
       keypadOpen = false
       worldState.airlockOpen = true
+      val ap = worldState.airlockPos
+      particles.emitShockwaveRing(ap.x, 0.35f, ap.z, 0x39ff88, 12.5f)
+      for (dx in floatArrayOf(-2.0f, 0f, 2.0f)) {
+        particles.emitSparks(ap.x + dx, 1.9f, ap.z, 0x39ff88, 14, 1.25f)
+        particles.emitSmoke(ap.x + dx, 0.6f, ap.z, 0xcce8f0, size = 0.85f, vy = 1.05f)
+        particles.emitSmoke(ap.x + dx, 2.2f, ap.z, 0xcce8f0, size = 0.75f, vy = 0.65f)
+      }
       audio.playKeycardScan(true)
       audio.playPowerUp()
       haptics.trigger("cutscene_rumble", 1.2f)
       cinematics.startInteractionFocus(
         cinematicType = CinematicType.AIRLOCK_OPEN,
-        targetX = worldState.airlockPos.x,
+        targetX = ap.x,
         targetY = 2.0f,
-        targetZ = worldState.airlockPos.z,
+        targetZ = ap.z,
         playerX = playerX,
         playerZ = playerZ,
         title = "TAHLİYE KAPISI AÇILDI!",
@@ -2325,16 +2373,19 @@ class NativeGameEngine(
     audio.stopEmergencySiren()
     audio.playEscapeHelicopter()
     haptics.trigger("cutscene_rumble", 1.2f)
+    val ap = worldState.airlockPos
+    particles.emitShockwaveRing(ap.x, 0.3f, ap.z + 2.5f, 0x39ff88, 14f)
+    particles.emitSparks(ap.x, 2.5f, ap.z + 2.0f, 0x39ff88, 22, 1.3f)
     cinematics.startInteractionFocus(
       cinematicType = CinematicType.ESCAPE_VICTORY,
-      targetX = worldState.airlockPos.x,
-      targetY = 2.6f,
-      targetZ = worldState.airlockPos.z + 4.0f,
+      targetX = ap.x,
+      targetY = 3.2f,
+      targetZ = ap.z + 6.5f,
       playerX = playerX,
       playerZ = playerZ,
       title = "TAHLİYE BAŞARILI",
-      text = "Karantina İstasyonundan sağ çıktın!",
-      durSec = 2.2f,
+      text = "Helikopter tahliyesi onaylandı — Karantina İstasyonundan sağ çıktın!",
+      durSec = 3.2f,
     ) {
       finishGame(escaped = true, reason = "Tahliye kapısından başarıyla kaçtın!")
     }

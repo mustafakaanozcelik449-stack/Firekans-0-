@@ -615,6 +615,18 @@ class CinematicManager {
     }
   }
 
+  private fun setRightAndOrthoUp(outCam: CameraRenderState) {
+    val fx = outCam.forward.x
+    val fz = outCam.forward.z
+    val hLen = kotlin.math.hypot(fx, fz)
+    if (hLen > 1e-4f) {
+      outCam.right.set(-fz / hLen, 0f, fx / hLen)
+    } else {
+      outCam.right.set(1f, 0f, 0f)
+    }
+    setOrthoUp(outCam)
+  }
+
   private fun setOrthoUp(outCam: CameraRenderState) {
     outCam.up.set(
       outCam.right.y * outCam.forward.z - outCam.right.z * outCam.forward.y,
@@ -646,13 +658,12 @@ class CinematicManager {
         val npc = activeNpc ?: return false
         val faceX = sin(npc.baseYaw)
         val faceZ = cos(npc.baseYaw)
-        val targetY = if (npc.seated) 1.05f else 1.58f
-        val camX = npc.x + faceX * 1.45f
-        val camZ = npc.z + faceZ * 1.45f
-        outCam.pos.set(camX, targetY - 0.04f, camZ)
-        outCam.forward.set(npc.x - camX, targetY - (targetY - 0.04f), npc.z - camZ).normalize()
-        outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        setOrthoUp(outCam)
+        val targetY = if (npc.seated) 1.05f else 1.54f
+        val camX = npc.x + faceX * 1.48f
+        val camZ = npc.z + faceZ * 1.48f
+        outCam.pos.set(camX, targetY - 0.03f, camZ)
+        outCam.forward.set(npc.x - camX, 0.03f, npc.z - camZ).normalize()
+        setRightAndOrthoUp(outCam)
         outCam.fovDeg = 54f
         return true
       }
@@ -665,9 +676,24 @@ class CinematicManager {
         val cz = npc.z + cos(ang) * dist
         outCam.pos.set(cx, 1.48f, cz)
         outCam.forward.set(npc.x - cx, 1.38f - 1.48f, npc.z - cz).normalize()
-        outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        setOrthoUp(outCam)
+        setRightAndOrthoUp(outCam)
         outCam.fovDeg = 58f
+        return true
+      }
+      CinematicType.ESCAPE_VICTORY -> {
+        val u = (elapsed / max(0.2f, duration)).coerceIn(0f, 1f)
+        val smooth = u * u * (3f - 2f * u)
+        val cx = GlMath.lerp(camStartX, camTargetX, smooth * 0.65f)
+        val cy = GlMath.lerp(1.62f, 2.75f, smooth)
+        val cz = GlMath.lerp(camStartZ, camTargetZ, smooth * 0.72f)
+        outCam.pos.set(cx, cy, cz)
+        outCam.forward.set(
+          camTargetX - cx,
+          GlMath.lerp(1.85f, 4.10f, smooth) - cy,
+          (camTargetZ + 2.4f) - cz,
+        ).normalize()
+        setRightAndOrthoUp(outCam)
+        outCam.fovDeg = GlMath.lerp(72f, 84f, smooth)
         return true
       }
       CinematicType.GRAB_STRUGGLE, CinematicType.GRAB_KILL -> {
@@ -679,19 +705,18 @@ class CinematicManager {
           camStartZ + (Random.nextFloat() - 0.5f) * shake,
         )
         outCam.forward.set(camTargetX - camStartX, 1.68f - cy, camTargetZ - camStartZ).normalize()
-        outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        setOrthoUp(outCam)
+        setRightAndOrthoUp(outCam)
         outCam.fovDeg = if (type == CinematicType.GRAB_KILL) 84f else 76f
         return true
       }
       else -> {
         val u = (elapsed / max(0.2f, duration)).coerceIn(0f, 1f)
-        val cx = GlMath.lerp(camStartX, camTargetX, u * 0.35f)
-        val cz = GlMath.lerp(camStartZ, camTargetZ, u * 0.35f)
+        val smooth = u * u * (3f - 2f * u)
+        val cx = GlMath.lerp(camStartX, camTargetX, smooth * 0.35f)
+        val cz = GlMath.lerp(camStartZ, camTargetZ, smooth * 0.35f)
         outCam.pos.set(cx, camStartY, cz)
         outCam.forward.set(camTargetX - cx, camTargetY - camStartY, camTargetZ - cz).normalize()
-        outCam.right.set(outCam.forward.z, 0f, -outCam.forward.x).normalize()
-        setOrthoUp(outCam)
+        setRightAndOrthoUp(outCam)
         outCam.fovDeg = 60f
         return true
       }

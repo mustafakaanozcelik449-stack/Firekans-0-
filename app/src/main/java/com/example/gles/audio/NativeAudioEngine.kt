@@ -1,11 +1,13 @@
 package com.example.gles.audio
 
+import android.content.res.AssetManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
 import android.os.SystemClock
 import com.example.model.AudioQualityMode
+import java.io.InputStream
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.PI
 import kotlin.math.abs
@@ -150,7 +152,73 @@ class NativeAudioEngine {
     var lpState = 0f
   }
 
-  private val clips: Map<ClipId, FloatArray> by lazy { ClipSynthesizer.buildAll(SAMPLE_RATE) }
+  @Volatile private var assetManager: AssetManager? = null
+
+  fun setAssetManager(assets: AssetManager?) {
+    if (assets != null) {
+      assetManager = assets
+    }
+  }
+
+  private val clips: Map<ClipId, FloatArray> by lazy { loadAllClips(assetManager) }
+
+  private fun loadAllClips(assets: AssetManager?): Map<ClipId, FloatArray> {
+    val map = HashMap<ClipId, FloatArray>(ClipId.entries.size)
+    if (assets != null) {
+      for (clipId in ClipId.entries) {
+        val wavSamples = runCatching {
+          assets.open("audio/${clipId.name.lowercase()}.wav").use { decodePcm16Wav(it) }
+        }.getOrNull()
+        if (wavSamples != null && wavSamples.isNotEmpty()) {
+          map[clipId] = wavSamples
+        }
+      }
+    }
+    if (map.size < ClipId.entries.size) {
+      val fallback = ClipSynthesizer.buildAll(SAMPLE_RATE)
+      for (clipId in ClipId.entries) {
+        if (!map.containsKey(clipId)) {
+          fallback[clipId]?.let { map[clipId] = it }
+        }
+      }
+    }
+    return map
+  }
+
+  private fun decodePcm16Wav(stream: InputStream): FloatArray? {
+    val bytes = stream.readBytes()
+    if (bytes.size < 44) return null
+    if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
+      bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()
+    ) return null
+    var pos = 12
+    while (pos + 8 <= bytes.size) {
+      val chunkSize = (bytes[pos + 4].toInt() and 0xFF) or
+        ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+        ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+        ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+      val isData = bytes[pos] == 'd'.code.toByte() &&
+        bytes[pos + 1] == 'a'.code.toByte() &&
+        bytes[pos + 2] == 't'.code.toByte() &&
+        bytes[pos + 3] == 'a'.code.toByte()
+      pos += 8
+      if (isData) {
+        val byteLen = chunkSize.coerceIn(0, bytes.size - pos)
+        val sampleCount = byteLen / 2
+        val out = FloatArray(sampleCount)
+        val inv = 1f / 32768f
+        for (i in 0 until sampleCount) {
+          val lo = bytes[pos + i * 2].toInt() and 0xFF
+          val hi = bytes[pos + i * 2 + 1].toInt()
+          val sample = (hi shl 8) or lo
+          out[i] = sample * inv
+        }
+        return out
+      }
+      pos += chunkSize + (chunkSize and 1)
+    }
+    return null
+  }
 
   private val pendingQueue = ConcurrentLinkedQueue<PlayCmd>()
   private var audioTrack: AudioTrack? = null

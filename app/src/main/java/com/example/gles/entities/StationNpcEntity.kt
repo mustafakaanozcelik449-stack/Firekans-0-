@@ -95,6 +95,7 @@ class StationNpc(val spec: NpcSpec) {
   private var walkPhase = (spec.id.hashCode() and 0x7F) / 20f
   private var walkingNow = false
   private val animState = EntityAnimState(blinkPhase)
+  private val handPosTmp = Vec3()
 
   // Animated joint state
   private var torsoY = 1.24f
@@ -405,10 +406,21 @@ class StationNpc(val spec: NpcSpec) {
       if (fireCooldown <= 0f) {
         fireCooldown = if (spec.weaponType == "TACTICAL_CARBINE") 1.35f else 1.75f
         recoilAmt = 1.0f
-        muzzleFlashTimer = 0.1f
+        muzzleFlashTimer = 0.085f
         val fwdX = sin(baseYaw)
         val fwdZ = cos(baseYaw)
-        val muzzle = Vec3(x + fwdX * 0.45f, 1.35f, z + fwdZ * 0.45f)
+        // Right hand sits at local -X, which under rotateY(baseYaw) maps to (-cos(baseYaw), 0, +sin(baseYaw))
+        val rightHandX = -cos(baseYaw)
+        val rightHandZ = sin(baseYaw)
+        val isSoldier = id == "npc_murat"
+        val muzzleDist = if (isSoldier) 0.70f else 0.64f
+        val latOff = if (isSoldier) 0.14f else 0.19f
+        val muzzleY = if (isSoldier) 1.25f else 1.00f
+        val muzzle = Vec3(
+          x + fwdX * muzzleDist + rightHandX * latOff,
+          muzzleY,
+          z + fwdZ * muzzleDist + rightHandZ * latOff,
+        )
         val hitY = if (combatTarget.y > 1.8f) combatTarget.y - 0.35f else combatTarget.y + 1.32f
         val hit = Vec3(combatTarget.x, hitY, combatTarget.z)
         onFireShot(this, combatTarget, muzzle, hit)
@@ -481,14 +493,34 @@ class StationNpc(val spec: NpcSpec) {
     if (modelAsset != null && anim != null) {
       val dt = animState.updateSpatial(x, z, baseYaw, timeSec)
       val moving = walkingNow || animState.smoothedSpeed > 0.20f
+      val isSoldier = id == "npc_murat"
+      val isCombat = state == "COMBAT" || sacrificeMode
       val (clipName, loop, rate) = when {
         state == "FALLEN" -> Triple("Defeat", false, 1.0f)
         seated -> Triple("SitDown", false, 1.0f)
-        state == "COMBAT" || sacrificeMode -> Triple("Shoot_OneHanded", true, 1.35f)
+        isSoldier && isCombat -> Triple(
+          if (moving) "Walk" else "Idle",
+          true,
+          if (animState.smoothedSpeed > 3.6f) 1.26f else 1.02f,
+        )
+        isCombat -> Triple("Shoot_OneHanded", false, if (recoilAmt > 0.08f) 1.45f else 0f)
         moving -> Triple("Walk", true, if (animState.smoothedSpeed > 3.6f) 1.32f else 1.08f)
         else -> Triple("Idle", true, 1.0f)
       }
       val clip = modelAsset.findClip(clipName, "Idle")
+      val soldierAimOverlay: ((String, FloatArray, Int, FloatArray, Int) -> Unit)? =
+        if (isSoldier && isCombat) {
+          val recoilKick = recoilAmt * 0.24f
+          { nodeName, rotQuat, rotOff, _, _ ->
+            when (nodeName) {
+              "mixamorig:RightArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, 1.35f - recoilKick, 0f, 0.50f)
+              "mixamorig:RightForeArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, 0.50f + recoilKick * 0.35f, 0f, 0.20f)
+              "mixamorig:LeftArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, -1.40f + recoilKick * 0.5f, 0f, 0.40f)
+              "mixamorig:LeftForeArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, 0.60f, 0f, 0f)
+            }
+          }
+        } else null
+
       st.push()
       st.translate(x, 0f, z)
       st.rotateY(baseYaw + headYaw * 0.35f)
@@ -500,12 +532,44 @@ class StationNpc(val spec: NpcSpec) {
         dt = dt,
         loop = loop,
         rate = rate,
-        transitionSec = 0.22f,
+        transitionSec = 0.18f,
+        jointOverlay = soldierAimOverlay,
         matResolver = { mat -> resolveNpcMat(mat) },
       )
-      if (muzzleFlashTimer > 0f && state != "FALLEN") {
-        renderer.setMaterial(baseColorHex = 0xffe0b2, emissiveHex = 0xffab40, emissiveIntensity = 2.4f, unlit = true)
-        st.push(); st.translate(0.16f, 1.32f, 0.52f); st.scale(0.065f, 0.065f, 0.065f); renderer.drawMesh(assets.unitSphere); st.pop()
+
+      if (isCombat && state != "FALLEN") {
+        val hasHand = anim.getNodePosition(
+          if (isSoldier) "mixamorig:RightHand" else "Fist.R",
+          handPosTmp,
+        )
+        val hx = if (hasHand) handPosTmp.x else if (isSoldier) -0.14f else -0.19f
+        val hy = if (hasHand) handPosTmp.y else if (isSoldier) 1.27f else 1.00f
+        val hz = if (hasHand) handPosTmp.z else if (isSoldier) 0.32f else 0.48f
+        val isCarbine = spec.weaponType == "TACTICAL_CARBINE"
+        val kickZ = recoilAmt * 0.038f
+        val kickPitch = -recoilAmt * 0.14f
+
+        st.push()
+        st.translate(hx, hy, hz - kickZ)
+        st.rotateX(kickPitch)
+        renderer.setMaterial(baseColorHex = 0x161e26, metallic = 0.85f, roughness = 0.26f)
+        st.push(); st.translate(0f, 0.02f, if (isCarbine) 0.08f else 0.04f); st.scale(0.048f, 0.068f, if (isCarbine) 0.38f else 0.21f); renderer.drawMesh(assets.roundedBox); st.pop()
+        st.push(); st.translate(0f, -0.045f, -0.01f); st.rotateX(-0.22f); st.scale(0.030f, 0.085f, 0.042f); renderer.drawMesh(assets.roundedBox); st.pop()
+        val barrelLen = if (isCarbine) 0.28f else 0.16f
+        val barrelZ = if (isCarbine) 0.30f else 0.16f
+        st.push(); st.translate(0f, 0.026f, barrelZ); st.rotateX(GlMath.HALF_PI); st.scale(0.015f, barrelLen, 0.015f); renderer.drawMesh(assets.unitCyl); st.pop()
+        renderer.setMaterial(baseColorHex = spec.weaponColorHex, emissiveHex = spec.weaponColorHex, emissiveIntensity = 0.72f, roughness = 0.24f)
+        st.push(); st.translate(0f, 0.060f, if (isCarbine) 0.11f else 0.06f); st.scale(0.036f, 0.020f, 0.10f); renderer.drawMesh(assets.roundedBox); st.pop()
+
+        if (muzzleFlashTimer > 0f) {
+          val tipZ = barrelZ + barrelLen * 0.5f + 0.035f
+          val flashScale = (muzzleFlashTimer / 0.085f).coerceIn(0.35f, 1.1f)
+          renderer.setMaterial(baseColorHex = 0xffffff, emissiveHex = 0xfff3d6, emissiveIntensity = 2.5f, unlit = true)
+          st.push(); st.translate(0f, 0.026f, tipZ); st.scale(0.030f * flashScale, 0.030f * flashScale, 0.055f * flashScale); renderer.drawMesh(assets.unitSphere); st.pop()
+          renderer.setMaterial(baseColorHex = spec.weaponColorHex, emissiveHex = spec.weaponColorHex, emissiveIntensity = 2.0f, unlit = true)
+          st.push(); st.translate(0f, 0.026f, tipZ + 0.055f); st.rotateX(GlMath.HALF_PI); st.scale(0.024f * flashScale, 0.13f * flashScale, 0.024f * flashScale); renderer.drawMesh(assets.unitCyl); st.pop()
+        }
+        st.pop()
       }
       st.pop()
       return

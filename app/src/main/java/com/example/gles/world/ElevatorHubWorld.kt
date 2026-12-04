@@ -233,6 +233,7 @@ class ElevatorHubRenderer(
   private val elevSignTextures = HashMap<String, GlTexture>()
   private lateinit var welcomeSignTex: GlTexture
   private lateinit var woodFloorTex: GlTexture
+  private var woodFloorNormalTex: GlTexture? = null
   private lateinit var hotelWallTex: GlTexture
   private lateinit var brassTex: GlTexture
 
@@ -260,10 +261,25 @@ class ElevatorHubRenderer(
     cabLampMesh = meshes.track(MeshBuilders.createBox(1.2f, 0.08f, 0.4f))
 
     val safeAniso = if (worldRenderer.lowMemoryMode) 1 else settings.anisotropy.coerceIn(1, 4)
+    val assets = worldRenderer.assetManager
+    val maxHubTex = worldRenderer.worldTexSize
     try {
-      woodFloorTex = textures.track(GlTexture(createHotelMarbleFloorBitmap(), repeat = true, anisotropyLevel = safeAniso))
-      hotelWallTex = textures.track(GlTexture(createHotelWallPanelBitmap(), repeat = true, anisotropyLevel = safeAniso))
-      brassTex = textures.track(GlTexture(createBrushedBrassBitmap(), repeat = true, anisotropyLevel = 2.coerceAtMost(safeAniso)))
+      val floorBmp = ProceduralTextures.loadAssetBitmap(assets, "textures/hub_floor.jpg", maxHubTex)
+        ?: createHotelMarbleFloorBitmap()
+      val wallBmp = ProceduralTextures.loadAssetBitmap(assets, "textures/hub_wall.jpg", maxHubTex)
+        ?: createHotelWallPanelBitmap()
+      val brassBmp = ProceduralTextures.loadAssetBitmap(assets, "textures/hub_brass.jpg")
+        ?: createBrushedBrassBitmap()
+      woodFloorTex = textures.track(GlTexture(floorBmp, repeat = true, anisotropyLevel = safeAniso))
+      woodFloorNormalTex = ProceduralTextures.loadAssetBitmap(
+        assets,
+        "textures/hub_floor_n.png",
+        maxHubTex.coerceAtMost(512),
+      )?.let { bmp ->
+        textures.track(GlTexture(bmp, repeat = true, anisotropyLevel = safeAniso))
+      } ?: worldRenderer.pack?.floorNormalTex
+      hotelWallTex = textures.track(GlTexture(wallBmp, repeat = true, anisotropyLevel = safeAniso))
+      brassTex = textures.track(GlTexture(brassBmp, repeat = true, anisotropyLevel = 2.coerceAtMost(safeAniso)))
       welcomeSignTex = textures.track(
         GlTexture(
           ProceduralTextures.createRoomSignBitmap("FREKANS-0 // ASANSÖR İSTASYONU", 0xf5a623),
@@ -279,6 +295,7 @@ class ElevatorHubRenderer(
       }
     } catch (_: OutOfMemoryError) {
       woodFloorTex = worldRenderer.pack!!.floorTex
+      woodFloorNormalTex = worldRenderer.pack!!.floorNormalTex
       hotelWallTex = worldRenderer.pack!!.wallTex
       brassTex = worldRenderer.pack!!.lockerTex
       welcomeSignTex = worldRenderer.pack!!.termIdleTex
@@ -459,7 +476,7 @@ class ElevatorHubRenderer(
     val st = worldRenderer.stack
 
     // 1. Dark marble/wood floor & coffered ceiling
-    worldRenderer.setMaterial(diffuse = woodFloorTex, metallic = 0.20f, roughness = 0.45f)
+    worldRenderer.setMaterial(diffuse = woodFloorTex, normal = woodFloorNormalTex, metallic = 0.22f, roughness = 0.42f)
     st.push()
     st.translate(1.5f, 0f, -0.4f)
     st.rotateX(-GlMath.HALF_PI)

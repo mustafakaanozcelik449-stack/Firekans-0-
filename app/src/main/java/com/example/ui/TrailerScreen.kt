@@ -97,10 +97,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.State
+import com.example.gles.core.DeviceMemoryTier
+import kotlin.math.abs
+
 private class TrailerPlaybackClock {
   @Volatile var playing: Boolean = true
+  @Volatile var glReady: Boolean = false
+  @Volatile var readyToAdvance: Boolean = false
   @Volatile var currentTimeSec: Float = 0f
   var onTimeChanged: ((Float) -> Unit)? = null
+  var onGlReady: (() -> Unit)? = null
 }
 
 private class TrailerPreviewGlRenderer(
@@ -113,12 +122,60 @@ private class TrailerPreviewGlRenderer(
   private var lastNanos = System.nanoTime()
   private var lastUiNotifyMs = 0L
 
+  // Pre-built quality ladder for adaptive lag prevention (zero GL re-init needed when stepping down)
+  private val gfxMediumPreview = GraphicsSettings.forPreset(GraphicsQualityPreset.MEDIUM, showFps = false).copy(
+    resolutionScale = 0.64f,
+    shadowResolution = 512,
+    anisotropy = 2,
+    bloomEnabled = false,
+    volumetricBeamEnabled = true,
+    reflectionsEnabled = true,
+    sharpenAndChromaticEnabled = false,
+    filmGrainEnabled = false,
+  )
+  private val gfxLowPreview = GraphicsSettings.forPreset(GraphicsQualityPreset.LOW, showFps = false).copy(
+    resolutionScale = 0.56f,
+    shadowResolution = 256,
+    anisotropy = 1,
+    bloomEnabled = false,
+    volumetricBeamEnabled = false,
+    reflectionsEnabled = false,
+    sharpenAndChromaticEnabled = false,
+    filmGrainEnabled = false,
+  )
+  private val gfxPerfPreview = GraphicsSettings.forPreset(GraphicsQualityPreset.PERFORMANCE, showFps = false).copy(
+    resolutionScale = 0.48f,
+    shadowResolution = 0,
+    anisotropy = 1,
+    bloomEnabled = false,
+    volumetricBeamEnabled = false,
+    reflectionsEnabled = false,
+    sharpenAndChromaticEnabled = false,
+    filmGrainEnabled = false,
+  )
+
+  private var qualityLevel = 0
+  private var warmupFrames = 0
+  private var cooldownFrames = 0
+  private var avgRenderMs = 16f
+
   override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
     engine?.dispose()
-    val previewGfx = GraphicsSettings.forPreset(GraphicsQualityPreset.HIGH, showFps = false)
-      .copy(resolutionScale = 1.0f)
-    engine = TrailerSceneEngine(context, previewGfx).apply { initGl() }
+    val tier = DeviceMemoryTier.detect(context)
+    qualityLevel = if (tier == DeviceMemoryTier.HIGH) 0 else 1
+    warmupFrames = 14
+    cooldownFrames = 0
+    avgRenderMs = 16f
+
+    val initialGfx = when (qualityLevel) {
+      0 -> gfxMediumPreview
+      1 -> gfxLowPreview
+      else -> gfxPerfPreview
+    }
+    engine = TrailerSceneEngine(context, initialGfx, previewMode = true).apply { initGl() }
     lastNanos = System.nanoTime()
+    clock.glReady = true
+    clock.onGlReady?.invoke()
   }
 
   override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -128,22 +185,50 @@ private class TrailerPreviewGlRenderer(
 
   override fun onDrawFrame(gl: GL10?) {
     val now = System.nanoTime()
-    val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+    val rawDt = ((now - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.25f)
     lastNanos = now
 
-    if (clock.playing) {
-      var nextT = clock.currentTimeSec + dt
+    val activePlay = clock.playing && clock.readyToAdvance
+    if (activePlay) {
+      var nextT = clock.currentTimeSec + rawDt
       if (nextT >= TrailerSoundtrack.DURATION_SEC) {
         nextT %= TrailerSoundtrack.DURATION_SEC
       }
       clock.currentTimeSec = nextT
     }
 
-    val animStep = if (clock.playing) dt else 0.001f
-    engine?.renderFrameAt(clock.currentTimeSec, animStep, viewW, viewH)
+    val activeGfx = when (qualityLevel) {
+      0 -> gfxMediumPreview
+      1 -> gfxLowPreview
+      else -> gfxPerfPreview
+    }
+    val animStep = if (activePlay) rawDt.coerceAtMost(0.05f) else 0.001f
+
+    val renderStart = System.nanoTime()
+    engine?.renderFrameAt(
+      trailerTimeSec = clock.currentTimeSec,
+      animStepDt = animStep,
+      width = viewW,
+      height = viewH,
+      settingsOverride = activeGfx,
+    )
+    val renderMs = (System.nanoTime() - renderStart) / 1_000_000f
+
+    if (warmupFrames > 0) {
+      warmupFrames--
+    } else {
+      avgRenderMs = avgRenderMs * 0.85f + renderMs * 0.15f
+      if (cooldownFrames > 0) {
+        cooldownFrames--
+      } else if (qualityLevel < 2 && avgRenderMs > 26f) {
+        qualityLevel++
+        cooldownFrames = 24
+        avgRenderMs = 18f
+      }
+    }
 
     val nowMs = now / 1_000_000L
-    if (nowMs - lastUiNotifyMs >= 80L) {
+    if (nowMs - lastUiNotifyMs >= 140L) {
       lastUiNotifyMs = nowMs
       clock.onTimeChanged?.invoke(clock.currentTimeSec)
     }
@@ -210,10 +295,11 @@ fun TrailerScreen(
   val glRenderer = remember(context) { TrailerPreviewGlRenderer(context, clock) }
   val glViewRef = remember { arrayOfNulls<GLSurfaceView>(1) }
 
+  var glReady by remember { mutableStateOf(false) }
   var playing by remember { mutableStateOf(true) }
   var muted by remember { mutableStateOf(false) }
   var hideHud by remember { mutableStateOf(false) }
-  var uiTimeSec by remember { mutableFloatStateOf(0f) }
+  val uiTimeState = remember { mutableFloatStateOf(0f) }
   var scrubbing by remember { mutableStateOf(false) }
 
   var selectedQuality by remember { mutableStateOf(TrailerExportQuality.HD_720P) }
@@ -234,33 +320,51 @@ fun TrailerScreen(
     }
   }
 
-  // Synthesize stereo soundtrack once on mount & attach synchronized player
+  // Synthesize stereo soundtrack once (or reuse cached PCM) & attach synchronized player
   LaunchedEffect(Unit) {
     val synthesized = withContext(Dispatchers.Default) {
-      TrailerSoundtrack.synthesize()
+      TrailerSoundtrack.getOrSynthesize()
     }
     pcmAudio = synthesized
     val player = TrailerAudioPlayer(synthesized).apply {
       start()
       seekToSec(clock.currentTimeSec)
       setMuted(muted)
-      setPlaying(playing && !exporting)
+      setPlaying(playing && !exporting && glReady)
     }
     audioPlayer = player
   }
 
+  val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
   LaunchedEffect(clock) {
+    if (clock.glReady) {
+      glReady = true
+    }
+    clock.onGlReady = {
+      mainHandler.post { glReady = true }
+    }
     clock.onTimeChanged = { t ->
-      if (!scrubbing) {
-        uiTimeSec = t
+      mainHandler.post {
+        if (!scrubbing) {
+          uiTimeState.floatValue = t
+        }
       }
     }
   }
 
-  LaunchedEffect(playing, muted, exporting, audioPlayer) {
-    val activePlay = playing && !exporting
+  LaunchedEffect(playing, muted, exporting, glReady, audioPlayer) {
+    val ready = glReady && audioPlayer != null
+    clock.readyToAdvance = ready
+    val activePlay = playing && !exporting && ready
     clock.playing = activePlay
     audioPlayer?.setMuted(muted)
+    if (activePlay) {
+      val drift = abs((audioPlayer?.currentCursorSec() ?: 0f) - clock.currentTimeSec)
+      if (drift > 0.25f) {
+        audioPlayer?.seekToSec(clock.currentTimeSec)
+      }
+    }
     audioPlayer?.setPlaying(activePlay)
   }
 
@@ -269,7 +373,7 @@ fun TrailerScreen(
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
           runCatching { glViewRef[0]?.onResume() }
-          if (playing && !exporting) audioPlayer?.setPlaying(true)
+          if (playing && !exporting && glReady) audioPlayer?.setPlaying(true)
         }
         Lifecycle.Event.ON_PAUSE -> {
           audioPlayer?.setPlaying(false)
@@ -284,9 +388,12 @@ fun TrailerScreen(
       cancelFlag.set(true)
       audioPlayer?.dispose()
       audioPlayer = null
-      runCatching { glViewRef[0]?.onPause() }
+      val view = glViewRef[0]
       glViewRef[0] = null
-      glRenderer.dispose()
+      runCatching {
+        view?.queueEvent { glRenderer.dispose() }
+        view?.onPause()
+      }
     }
   }
 
@@ -296,7 +403,8 @@ fun TrailerScreen(
       exportResult = null
       cancelFlag.set(false)
       exporting = true
-      exportProgress = TrailerExportProgress(0.01f, "Video oluşturucu başlatılıyor...", 0, 1800)
+      val totalFrames = 30 * TrailerSoundtrack.DURATION_SEC.toInt()
+      exportProgress = TrailerExportProgress(0.01f, "Video oluşturucu başlatılıyor...", 0, totalFrames)
 
       scope.launch {
         val resultOrError = withContext(Dispatchers.Default) {
@@ -347,6 +455,34 @@ fun TrailerScreen(
       },
       modifier = Modifier.fillMaxSize(),
     )
+
+    // Brief startup readiness indicator while GL textures/GLBs and PCM audio prepare
+    if ((!glReady || audioPlayer == null) && !exporting) {
+      Surface(
+        color = ObsidianBunker.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, PhosphorGreen.copy(alpha = 0.55f)),
+        modifier = Modifier.align(Alignment.Center),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          CircularProgressIndicator(
+            color = PhosphorGreen,
+            strokeWidth = 2.5.dp,
+            modifier = Modifier.size(20.dp),
+          )
+          Text(
+            text = "3D Sahne ve Ses Hazırlanıyor...",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+      }
+    }
 
     if (!hideHud) {
       // Top Navigation & Audio Strip
@@ -402,7 +538,7 @@ fun TrailerScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "60 SN SİNEMATİK FRAGMAN STÜDYOSU",
+              text = "${TrailerSoundtrack.DURATION_SEC.toInt()} SN SİNEMATİK FRAGMAN STÜDYOSU",
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onBackground,
               fontWeight = FontWeight.Bold,
@@ -446,159 +582,34 @@ fun TrailerScreen(
         }
       }
 
-      // Bottom Scrubber & MP4 Generator Dock
-      Surface(
-        color = ObsidianBunker.copy(alpha = 0.90f),
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        border = BorderStroke(1.dp, BunkerBorder),
+      // Isolated Bottom Scrubber & MP4 Generator Dock (avoids recomposing AndroidView on time ticks)
+      TrailerBottomDock(
+        timeState = uiTimeState,
+        playing = playing,
+        selectedQuality = selectedQuality,
+        exporting = exporting,
+        onScrub = { nextSec ->
+          scrubbing = true
+          uiTimeState.floatValue = nextSec
+          clock.currentTimeSec = nextSec
+          audioPlayer?.seekToSec(nextSec)
+        },
+        onScrubFinished = { scrubbing = false },
+        onTogglePlay = { playing = !playing },
+        onRestart = {
+          uiTimeState.floatValue = 0f
+          clock.currentTimeSec = 0f
+          audioPlayer?.seekToSec(0f)
+          playing = true
+        },
+        onSelectQuality = { selectedQuality = it },
+        onStartExport = startExport,
         modifier =
           Modifier.fillMaxWidth()
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp),
-      ) {
-        Column(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            val secInt = uiTimeSec.toInt().coerceIn(0, 60)
-            Text(
-              text = "%02d:%02d".format(secInt / 60, secInt % 60),
-              style = MaterialTheme.typography.labelMedium,
-              color = PhosphorGreen,
-              fontWeight = FontWeight.Bold,
-            )
-            Slider(
-              value = uiTimeSec.coerceIn(0f, TrailerSoundtrack.DURATION_SEC),
-              onValueChange = { nextSec ->
-                scrubbing = true
-                uiTimeSec = nextSec
-                clock.currentTimeSec = nextSec
-                audioPlayer?.seekToSec(nextSec)
-              },
-              onValueChangeFinished = {
-                scrubbing = false
-              },
-              valueRange = 0f..TrailerSoundtrack.DURATION_SEC,
-              colors =
-                SliderDefaults.colors(
-                  thumbColor = PhosphorGreen,
-                  activeTrackColor = PhosphorGreen,
-                  inactiveTrackColor = BunkerSteel,
-                ),
-              modifier = Modifier.weight(1f).testTag("trailer_timeline_slider"),
-            )
-            Text(
-              text = "01:00",
-              style = MaterialTheme.typography.labelMedium,
-              color = TelemetryMuted,
-            )
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Surface(
-                onClick = { playing = !playing },
-                color = BunkerSteel,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, PhosphorGreen.copy(alpha = 0.7f)),
-                modifier = Modifier.size(48.dp).testTag("trailer_play_pause_button"),
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (playing) "Duraklat" else "Oynat",
-                    tint = PhosphorGreen,
-                  )
-                }
-              }
-
-              Surface(
-                onClick = {
-                  uiTimeSec = 0f
-                  clock.currentTimeSec = 0f
-                  audioPlayer?.seekToSec(0f)
-                  playing = true
-                },
-                color = BunkerSteel,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, BunkerBorder),
-                modifier = Modifier.size(48.dp).testTag("trailer_restart_button"),
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = Icons.Default.Replay,
-                    contentDescription = "Başa Sar",
-                    tint = BioAmber,
-                  )
-                }
-              }
-
-              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TrailerExportQuality.entries.forEach { q ->
-                  val selected = selectedQuality == q
-                  Surface(
-                    onClick = { selectedQuality = q },
-                    color = if (selected) PhosphorGreen.copy(alpha = 0.16f) else BunkerSteel,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (selected) PhosphorGreen else BunkerBorder),
-                    modifier =
-                      Modifier.height(48.dp)
-                        .testTag(if (q == TrailerExportQuality.HD_720P) "trailer_quality_720p" else "trailer_quality_540p"),
-                  ) {
-                    Box(
-                      modifier = Modifier.padding(horizontal = 10.dp),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Text(
-                        text = q.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) PhosphorGreen else TelemetryMuted,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                      )
-                    }
-                  }
-                }
-              }
-            }
-
-            Button(
-              onClick = startExport,
-              enabled = !exporting,
-              colors = ButtonDefaults.buttonColors(containerColor = AlarmCrimson),
-              shape = RoundedCornerShape(10.dp),
-              modifier = Modifier.height(48.dp).testTag("export_mp4_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Default.Movie,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-              )
-              Spacer(Modifier.width(8.dp))
-              Text(
-                text = "MP4 VİDEO OLUŞTUR (60 SN)",
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
-      }
+      )
     } else {
       // Minimal corner hint when HUD is hidden
       Surface(
@@ -739,7 +750,7 @@ fun TrailerScreen(
 
             val sizeMb = String.format(Locale.US, "%.1f MB", res.sizeBytes / (1024f * 1024f))
             Text(
-              text = "${res.fileName}\n${res.width}×${res.height} • 60 saniye • $sizeMb\nKayıt yeri: ${res.displayLocation}",
+              text = "${res.fileName}\n${res.width}×${res.height} • ${res.durationSec} saniye • $sizeMb\nKayıt yeri: ${res.displayLocation}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurface,
             )
@@ -834,6 +845,161 @@ fun TrailerScreen(
               Text("TAMAM", color = Color.White, fontWeight = FontWeight.Bold)
             }
           }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TrailerBottomDock(
+  timeState: State<Float>,
+  playing: Boolean,
+  selectedQuality: TrailerExportQuality,
+  exporting: Boolean,
+  onScrub: (Float) -> Unit,
+  onScrubFinished: () -> Unit,
+  onTogglePlay: () -> Unit,
+  onRestart: () -> Unit,
+  onSelectQuality: (TrailerExportQuality) -> Unit,
+  onStartExport: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val uiTimeSec = timeState.value
+  val durSec = TrailerSoundtrack.DURATION_SEC.toInt()
+  val secInt = uiTimeSec.toInt().coerceIn(0, durSec)
+
+  Surface(
+    color = ObsidianBunker.copy(alpha = 0.90f),
+    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    border = BorderStroke(1.dp, BunkerBorder),
+    modifier = modifier,
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "%02d:%02d".format(secInt / 60, secInt % 60),
+          style = MaterialTheme.typography.labelMedium,
+          color = PhosphorGreen,
+          fontWeight = FontWeight.Bold,
+        )
+        Slider(
+          value = uiTimeSec.coerceIn(0f, TrailerSoundtrack.DURATION_SEC),
+          onValueChange = onScrub,
+          onValueChangeFinished = onScrubFinished,
+          valueRange = 0f..TrailerSoundtrack.DURATION_SEC,
+          colors =
+            SliderDefaults.colors(
+              thumbColor = PhosphorGreen,
+              activeTrackColor = PhosphorGreen,
+              inactiveTrackColor = BunkerSteel,
+            ),
+          modifier = Modifier.weight(1f).testTag("trailer_timeline_slider"),
+        )
+        Text(
+          text = "%02d:%02d".format(durSec / 60, durSec % 60),
+          style = MaterialTheme.typography.labelMedium,
+          color = TelemetryMuted,
+        )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Surface(
+            onClick = onTogglePlay,
+            color = BunkerSteel,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, PhosphorGreen.copy(alpha = 0.7f)),
+            modifier = Modifier.size(48.dp).testTag("trailer_play_pause_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (playing) "Duraklat" else "Oynat",
+                tint = PhosphorGreen,
+              )
+            }
+          }
+
+          Surface(
+            onClick = onRestart,
+            color = BunkerSteel,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, BunkerBorder),
+            modifier = Modifier.size(48.dp).testTag("trailer_restart_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Default.Replay,
+                contentDescription = "Başa Sar",
+                tint = BioAmber,
+              )
+            }
+          }
+
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TrailerExportQuality.entries.forEach { q ->
+              val selected = selectedQuality == q
+              Surface(
+                onClick = { onSelectQuality(q) },
+                color = if (selected) PhosphorGreen.copy(alpha = 0.16f) else BunkerSteel,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (selected) PhosphorGreen else BunkerBorder),
+                modifier =
+                  Modifier.height(48.dp)
+                    .testTag(if (q == TrailerExportQuality.HD_720P) "trailer_quality_720p" else "trailer_quality_540p"),
+              ) {
+                Box(
+                  modifier = Modifier.padding(horizontal = 10.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = q.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) PhosphorGreen else TelemetryMuted,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        Button(
+          onClick = onStartExport,
+          enabled = !exporting,
+          colors = ButtonDefaults.buttonColors(containerColor = AlarmCrimson),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.height(48.dp).testTag("export_mp4_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Movie,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = "MP4 VİDEO OLUŞTUR (${TrailerSoundtrack.DURATION_SEC.toInt()} SN)",
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }

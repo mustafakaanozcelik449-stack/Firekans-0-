@@ -389,18 +389,19 @@ class ParticleEffectsManager {
   }
 
   fun emitCompanionBolt(startVec: Vec3, endVec: Vec3, colorHex: Int = 0x39ff88) {
-    val seg = makeSegment(startVec.x, startVec.y, startVec.z, endVec.x, endVec.y, endVec.z, 0.022f, colorHex)
-    emitSparks(startVec.x, startVec.y, startVec.z, colorHex, 5, 0.65f)
-    emitSparks(endVec.x, endVec.y, endVec.z, colorHex, if (performanceMode) 4 else 14, 1.15f)
+    val core = makeSegment(startVec.x, startVec.y, startVec.z, endVec.x, endVec.y, endVec.z, 0.0065f, 0xf2fbff)
+    val halo = makeSegment(startVec.x, startVec.y, startVec.z, endVec.x, endVec.y, endVec.z, 0.014f, colorHex)
+    emitSparks(startVec.x, startVec.y, startVec.z, 0xffd180, 4, 0.55f)
+    emitSparks(endVec.x, endVec.y, endVec.z, colorHex, if (performanceMode) 4 else 12, 1.15f)
     beamFlashes.add(
       ActiveBeamFlash(
-        segments = listOf(seg),
+        segments = listOf(core, halo),
         flashX = startVec.x,
         flashY = startVec.y,
         flashZ = startVec.z,
         flashColorHex = colorHex,
-        life = 0.16f,
-        maxLife = 0.16f,
+        life = 0.085f,
+        maxLife = 0.085f,
       )
     )
   }

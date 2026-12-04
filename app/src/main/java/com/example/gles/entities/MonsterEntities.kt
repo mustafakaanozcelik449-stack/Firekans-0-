@@ -720,6 +720,7 @@ class TavanAvcisiMonster(waypoints: List<WorldXZ>) : BaseMonster(
   var ceilingDropBurstPending: Boolean = false
   var stalkTelegraphTimer: Float = 0f
   var flinchCooldown: Float = 0f
+  var bugWalkPhase: Float = 0f
   private var dropTargetX: Float = x
   private var dropTargetZ: Float = z
 
