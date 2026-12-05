@@ -237,6 +237,25 @@ class GlbAnimator(private val asset: GlbModelAsset) {
   private var lastBlendAlpha: Float = Float.NaN
   private var lastHadOverlay: Boolean = false
 
+  private val baseTFlat = FloatArray(nCount * 3).also { arr ->
+    for (i in 0 until nCount) {
+      val b = asset.nodes[i].baseT
+      arr[i * 3] = b[0]; arr[i * 3 + 1] = b[1]; arr[i * 3 + 2] = b[2]
+    }
+  }
+  private val baseRFlat = FloatArray(nCount * 4).also { arr ->
+    for (i in 0 until nCount) {
+      val b = asset.nodes[i].baseR
+      arr[i * 4] = b[0]; arr[i * 4 + 1] = b[1]; arr[i * 4 + 2] = b[2]; arr[i * 4 + 3] = b[3]
+    }
+  }
+  private val baseSFlat = FloatArray(nCount * 3).also { arr ->
+    for (i in 0 until nCount) {
+      val b = asset.nodes[i].baseS
+      arr[i * 3] = b[0]; arr[i * 3 + 1] = b[1]; arr[i * 3 + 2] = b[2]
+    }
+  }
+
   private fun sampleClipInto(
     clip: GlbAnimClip?,
     timeSec: Float,
@@ -245,19 +264,9 @@ class GlbAnimator(private val asset: GlbModelAsset) {
     outR: FloatArray,
     outS: FloatArray,
   ) {
-    for (i in 0 until nCount) {
-      val n = asset.nodes[i]
-      outT[i * 3] = n.baseT[0]
-      outT[i * 3 + 1] = n.baseT[1]
-      outT[i * 3 + 2] = n.baseT[2]
-      outR[i * 4] = n.baseR[0]
-      outR[i * 4 + 1] = n.baseR[1]
-      outR[i * 4 + 2] = n.baseR[2]
-      outR[i * 4 + 3] = n.baseR[3]
-      outS[i * 3] = n.baseS[0]
-      outS[i * 3 + 1] = n.baseS[1]
-      outS[i * 3 + 2] = n.baseS[2]
-    }
+    System.arraycopy(baseTFlat, 0, outT, 0, baseTFlat.size)
+    System.arraycopy(baseRFlat, 0, outR, 0, baseRFlat.size)
+    System.arraycopy(baseSFlat, 0, outS, 0, baseSFlat.size)
     if (clip != null && clip.duration > 1e-4f) {
       val t = if (loop) {
         val m = timeSec % clip.duration

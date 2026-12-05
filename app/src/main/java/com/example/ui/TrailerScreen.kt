@@ -123,15 +123,15 @@ private class TrailerPreviewGlRenderer(
   private var lastUiNotifyMs = 0L
 
   // Pre-built quality ladder for adaptive lag prevention (zero GL re-init needed when stepping down)
-  private val gfxMediumPreview = GraphicsSettings.forPreset(GraphicsQualityPreset.MEDIUM, showFps = false).copy(
-    resolutionScale = 0.64f,
+  private val gfxMediumPreview = GraphicsSettings.forPreset(GraphicsQualityPreset.HIGH, showFps = false).copy(
+    resolutionScale = 0.72f,
     shadowResolution = 512,
-    anisotropy = 2,
-    bloomEnabled = false,
+    anisotropy = 4,
+    bloomEnabled = true,
     volumetricBeamEnabled = true,
     reflectionsEnabled = true,
-    sharpenAndChromaticEnabled = false,
-    filmGrainEnabled = false,
+    sharpenAndChromaticEnabled = true,
+    filmGrainEnabled = true,
   )
   private val gfxLowPreview = GraphicsSettings.forPreset(GraphicsQualityPreset.LOW, showFps = false).copy(
     resolutionScale = 0.56f,

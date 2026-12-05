@@ -208,17 +208,18 @@ class AbsurdChaosRenderer {
     val st = r.stack
     val stunned = actor.stunTimer > 0f
     val bounce = if (stunned) 0f else abs(sin(t * 6.5f + actor.x)) * 0.10f
+    val strideTilt = if (stunned) 0f else sin(t * 6.5f + actor.x) * 0.065f
 
     st.push()
     st.translate(actor.x, bounce, actor.z)
     st.rotateY(actor.yaw)
-    if (stunned) st.rotateZ(sin(t * 36f) * 0.18f)
+    if (stunned) st.rotateZ(sin(t * 36f) * 0.18f) else st.rotateZ(strideTilt)
 
     when (actor.kind) {
       ChaosActorKind.TUNG_SAHUR -> {
         // Sculpted normal-mapped wood-bark log + expressive eyes & brows + articulated limbs + carved baseball bat
         r.setMaterial(diffuse = a.woodPair.diffuse, normal = a.woodPair.normal, baseColorHex = 0x9b622e, roughness = 0.64f)
-        st.push(); st.translate(0f, 1.06f, 0f); r.drawMesh(a.logBody); st.pop()
+        st.push(); st.translate(0f, 1.06f, 0f); st.rotateX(sin(t * 13f) * 0.05f); r.drawMesh(a.logBody); st.pop()
         r.setMaterial(baseColorHex = 0xffffff, emissiveHex = 0xffffff, emissiveIntensity = 1.05f, unlit = true)
         for (s in intArrayOf(-1, 1)) {
           st.push(); st.translate(s * 0.095f, 1.36f, 0.24f); st.scale(0.068f, 0.068f, 0.045f); r.drawMesh(a.sphere); st.pop()
@@ -226,7 +227,7 @@ class AbsurdChaosRenderer {
         r.setMaterial(baseColorHex = 0x111111, unlit = true)
         for (s in intArrayOf(-1, 1)) {
           st.push(); st.translate(s * 0.095f, 1.36f, 0.278f); st.scale(0.028f, 0.028f, 0.02f); r.drawMesh(a.sphere); st.pop()
-          st.push(); st.translate(s * 0.10f, 1.46f, 0.25f); st.rotateZ(s * -0.18f); st.scale(0.11f, 0.026f, 0.04f); r.drawMesh(a.roundedBox); st.pop()
+          st.push(); st.translate(s * 0.10f, 1.46f + sin(t * 8f) * 0.012f, 0.25f); st.rotateZ(s * -0.18f); st.scale(0.11f, 0.026f, 0.04f); r.drawMesh(a.roundedBox); st.pop()
         }
         st.push(); st.translate(0f, 1.15f, 0.255f); st.scale(0.20f, 0.06f, 0.04f); r.drawMesh(a.roundedBox); st.pop()
 
@@ -234,18 +235,18 @@ class AbsurdChaosRenderer {
         for (s in intArrayOf(-1, 1)) {
           st.push()
           st.translate(s * 0.14f, 0.44f, 0f)
-          st.rotateX(sin(t * 9f) * 0.38f * s)
+          st.rotateX(sin(t * 9f) * 0.42f * s)
           st.push(); st.translate(0f, -0.18f, 0f); st.scale(0.055f, 0.44f, 0.055f); r.drawMesh(a.limb); st.pop()
-          st.push(); st.translate(0f, -0.40f, 0.04f); st.scale(0.10f, 0.065f, 0.18f); r.drawMesh(a.roundedBox); st.pop()
+          st.push(); st.translate(0f, -0.40f, 0.04f); st.rotateX(sin(t * 9f + 0.6f) * 0.18f * s); st.scale(0.10f, 0.065f, 0.18f); r.drawMesh(a.roundedBox); st.pop()
           st.pop()
           // Arms
           st.push()
           st.translate(s * 0.29f, 1.10f, 0f)
-          st.rotateX(if (s > 0) -0.82f + sin(t * 10f) * 0.28f else sin(t * 9f) * 0.35f)
+          st.rotateX(if (s > 0) -0.82f + sin(t * 10f) * 0.34f else sin(t * 9f) * 0.38f)
           st.push(); st.translate(0f, -0.18f, 0f); st.scale(0.044f, 0.38f, 0.044f); r.drawMesh(a.limb); st.pop()
           if (s > 0) {
             r.setMaterial(diffuse = a.woodPair.diffuse, normal = a.woodPair.normal, baseColorHex = 0xdcb076, roughness = 0.44f)
-            st.push(); st.translate(0f, -0.34f, 0.26f); st.rotateX(GlMath.HALF_PI); st.scale(0.058f, 0.92f, 0.058f); r.drawMesh(a.limb); st.pop()
+            st.push(); st.translate(0f, -0.34f, 0.26f); st.rotateX(GlMath.HALF_PI + sin(t * 10f - 0.35f) * 0.22f); st.scale(0.058f, 0.92f, 0.058f); r.drawMesh(a.limb); st.pop()
           }
           st.pop()
         }
@@ -273,7 +274,7 @@ class AbsurdChaosRenderer {
         r.drawMesh(a.limb)
         st.pop()
         for (s in intArrayOf(-1, 1)) {
-          st.push(); st.translate(s * 0.42f, 1.56f, -0.02f); st.rotateY(s * -0.32f); st.scale(0.28f, 0.38f, 0.07f); r.drawMesh(a.roundedBox); st.pop()
+          st.push(); st.translate(s * 0.42f, 1.56f, -0.02f); st.rotateY(s * (-0.32f + sin(t * 6.5f) * 0.16f)); st.scale(0.28f, 0.38f, 0.07f); r.drawMesh(a.roundedBox); st.pop()
         }
         // Eyes
         r.setMaterial(baseColorHex = 0xffffff, unlit = true)
@@ -330,10 +331,10 @@ class AbsurdChaosRenderer {
         st.push(); st.translate(0f, 1.52f, 0.04f); st.rotateX(GlMath.HALF_PI); st.scale(0.26f, 0.26f, 0.14f); r.drawMesh(a.torus); st.pop()
         r.setMaterial(baseColorHex = 0xe0e0e0, metallic = 0.92f, roughness = 0.14f)
         st.push(); st.translate(0f, 1.88f, 0.14f); st.rotateX(GlMath.HALF_PI); st.scale(0.08f, 0.03f, 0.08f); r.drawMesh(a.cyl); st.pop()
-        // Giant glowing syringe in right hand
+        // Giant glowing syringe in right hand with jab motion
         st.push()
-        st.translate(0.32f, 1.18f, 0.34f)
-        st.rotateX(PI.toFloat() * 0.38f)
+        st.translate(0.32f, 1.18f + sin(t * 7f) * 0.04f, 0.34f)
+        st.rotateX(PI.toFloat() * 0.38f + sin(t * 7f - 0.3f) * 0.14f)
         r.setMaterial(baseColorHex = 0x00e5ff, emissiveHex = 0x00e5ff, emissiveIntensity = 1.8f, unlit = true)
         st.push(); st.scale(0.052f, 0.48f, 0.052f); r.drawMesh(a.cyl); st.pop()
         r.setMaterial(baseColorHex = 0xeceff1, metallic = 0.92f, roughness = 0.15f)
@@ -510,10 +511,10 @@ class AbsurdChaosRenderer {
           st.pop()
         }
 
-        // Crossguard Flaming Sword
+        // Crossguard Flaming Sword with poised flourish
         st.push()
-        st.translate(0.50f, 1.48f, 0.42f)
-        st.rotateX(0.42f)
+        st.translate(0.50f, 1.48f + sin(t * 2.2f - 0.4f) * 0.06f, 0.42f)
+        st.rotateX(0.42f + sin(t * 2.8f) * 0.10f)
         r.setMaterial(baseColorHex = 0xffea00, emissiveHex = 0xffab00, emissiveIntensity = 3.2f, unlit = true)
         st.push(); st.translate(0f, 0.55f, 0f); st.scale(0.08f, 1.85f, 0.14f); r.drawMesh(a.roundedBox); st.pop()
         st.push(); st.translate(0f, -0.35f, 0f); st.scale(0.46f, 0.08f, 0.10f); r.drawMesh(a.roundedBox); st.pop()
@@ -535,45 +536,59 @@ class AbsurdChaosRenderer {
   ) {
     val st = r.stack
     val stride = sin(t * 7f) * 0.35f
+    val torsoTwist = sin(t * 7f) * 0.08f
     // Sculpted torso + vest + belt
     r.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = coatHex, roughness = 0.56f, metallic = 0.12f)
-    st.push(); st.translate(0f, 1.24f, 0f); r.drawMesh(a.torso); st.pop()
-    st.push(); st.translate(0f, 1.31f, 0.01f); r.drawMesh(a.vest); st.pop()
+    st.push(); st.translate(0f, 1.24f, 0f); st.rotateY(torsoTwist); r.drawMesh(a.torso); st.pop()
+    st.push(); st.translate(0f, 1.31f, 0.01f); st.rotateY(torsoTwist); r.drawMesh(a.vest); st.pop()
     r.setMaterial(baseColorHex = 0x101418, roughness = 0.4f)
     st.push(); st.translate(0f, 0.98f, 0f); st.scale(0.38f, 0.06f, 0.25f); r.drawMesh(a.roundedBox); st.pop()
 
-    // Neck + sculpted cranium + eyes + hair
+    // Neck + sculpted cranium + eyes + hair with secondary head counter-turn
+    val headTurn = -torsoTwist * 0.5f + sin(t * 2.3f) * 0.06f
     r.setMaterial(diffuse = a.skinPair.diffuse, normal = a.skinPair.normal, roughness = 0.45f)
     st.push(); st.translate(0f, 1.65f, 0f); st.scale(0.056f, 0.14f, 0.056f); r.drawMesh(a.limb); st.pop()
-    st.push(); st.translate(0f, 1.79f, 0f); r.drawMesh(a.cranium); st.pop()
+    st.push()
+    st.translate(0f, 1.79f, 0f)
+    st.rotateY(headTurn)
+    r.drawMesh(a.cranium)
     r.setMaterial(baseColorHex = 0x1a1e24, roughness = 0.72f)
-    st.push(); st.translate(0f, 1.84f, -0.015f); st.scale(0.132f, 0.115f, 0.14f); r.drawMesh(a.sphere); st.pop()
+    st.push(); st.translate(0f, 0.05f, -0.015f); st.scale(0.132f, 0.115f, 0.14f); r.drawMesh(a.sphere); st.pop()
     r.setMaterial(baseColorHex = 0xf5f5f5, unlit = true)
-    for (s in intArrayOf(-1, 1)) {
-      st.push(); st.translate(s * 0.042f, 1.82f, 0.115f); st.scale(0.018f, 0.018f, 0.015f); r.drawMesh(a.sphere); st.pop()
+    for (s in -1..1 step 2) {
+      st.push(); st.translate(s * 0.042f, 0.03f, 0.115f); st.scale(0.018f, 0.018f, 0.015f); r.drawMesh(a.sphere); st.pop()
     }
+    st.pop()
 
-    // Articulated legs + boots
-    for (s in intArrayOf(-1, 1)) {
+    // Articulated legs + boots with knee bend lag
+    for (s in -1..1 step 2) {
       st.push()
       st.translate(s * 0.105f, 0.86f, 0f)
       st.rotateX(stride * s)
       r.setMaterial(baseColorHex = pantsHex, roughness = 0.66f)
       st.push(); st.translate(0f, -0.22f, 0f); st.scale(0.078f, 0.44f, 0.080f); r.drawMesh(a.limb); st.pop()
-      st.push(); st.translate(0f, -0.62f, 0f); st.scale(0.062f, 0.42f, 0.064f); r.drawMesh(a.limb); st.pop()
+      st.push()
+      st.translate(0f, -0.44f, 0f)
+      st.rotateX(kotlin.math.max(0f, -stride * s * 0.85f))
+      st.push(); st.translate(0f, -0.18f, 0f); st.scale(0.062f, 0.42f, 0.064f); r.drawMesh(a.limb); st.pop()
       r.setMaterial(baseColorHex = 0x101418, roughness = 0.36f)
-      st.push(); st.translate(0f, -0.83f, 0.03f); st.scale(0.108f, 0.08f, 0.19f); r.drawMesh(a.roundedBox); st.pop()
+      st.push(); st.translate(0f, -0.39f, 0.03f); st.scale(0.108f, 0.08f, 0.19f); r.drawMesh(a.roundedBox); st.pop()
+      st.pop()
       st.pop()
 
-      // Articulated arms + hands
+      // Articulated arms + forearm swing lag + hands
       st.push()
       st.translate(s * 0.25f, 1.50f, 0f)
       st.rotateX(-stride * s * 0.85f)
       r.setMaterial(diffuse = suitPair.diffuse, normal = suitPair.normal, baseColorHex = coatHex, roughness = 0.58f)
       st.push(); st.translate(0f, -0.14f, 0f); st.scale(0.052f, 0.28f, 0.052f); r.drawMesh(a.limb); st.pop()
-      st.push(); st.translate(0f, -0.40f, 0f); st.scale(0.044f, 0.26f, 0.044f); r.drawMesh(a.limb); st.pop()
+      st.push()
+      st.translate(0f, -0.28f, 0f)
+      st.rotateX(-0.22f - kotlin.math.max(0f, stride * s * 0.35f))
+      st.push(); st.translate(0f, -0.12f, 0f); st.scale(0.044f, 0.26f, 0.044f); r.drawMesh(a.limb); st.pop()
       r.setMaterial(diffuse = a.skinPair.diffuse, normal = a.skinPair.normal, roughness = 0.46f)
-      st.push(); st.translate(0f, -0.55f, 0f); st.scale(0.052f, 0.065f, 0.042f); r.drawMesh(a.roundedBox); st.pop()
+      st.push(); st.translate(0f, -0.27f, 0f); st.scale(0.052f, 0.065f, 0.042f); r.drawMesh(a.roundedBox); st.pop()
+      st.pop()
       st.pop()
     }
   }

@@ -298,6 +298,8 @@ class NativeGameEngine(
   private var currentThreatMonsterName = ""
   private var tavanSpotWarnCooldown = 0f
   private var tavanSparkCooldown = 0f
+  private var doorSteamCooldown = 0f
+  private var switchPulse = 0f
   private var activeMimicBanner = false
   private var mimicSpeakerName = ""
   private var mimicTimer = 0f
@@ -616,6 +618,7 @@ class NativeGameEngine(
             allowReachInCutscene = ui.type == CinematicType.KEYCARD_INSPECT || ui.type == CinematicType.DOOR_UNLOCK,
             flashlightOn = glRenderer.camera.flashlightOn,
             uvMode = uvMode,
+            switchPulse = switchPulse,
           )
         }
       }
@@ -695,6 +698,7 @@ class NativeGameEngine(
         return@offer
       }
       flashlightOn = !flashlightOn
+      switchPulse = 1f
       audio.playClick(if (flashlightOn) 1.15f else 0.85f)
       incMetric("flashlightToggles", 1L)
       publishHudNow()
@@ -706,6 +710,7 @@ class NativeGameEngine(
       if (!alive || cinematics.uiState().active) return@offer
       uvMode = !uvMode
       if (uvMode && !flashlightOn && battery > 0.5f) flashlightOn = true
+      switchPulse = 1f
       audio.playClick(if (uvMode) 1.32f else 0.92f)
       showBanner(if (uvMode) "UV Morötesi Mod Açık — duvarları tara!" else "Normal Taktik Fener", 2.0f)
       publishHudNow()
@@ -1006,6 +1011,8 @@ class NativeGameEngine(
     if (jumpscareFlash > 0f) jumpscareFlash = max(0f, jumpscareFlash - dt * 1.15f)
     if (taserCooldown > 0f) taserCooldown = max(0f, taserCooldown - dt)
     if (flareCooldown > 0f) flareCooldown = max(0f, flareCooldown - dt)
+    if (switchPulse > 0f) switchPulse = max(0f, switchPulse - dt * 6.5f)
+    if (doorSteamCooldown > 0f) doorSteamCooldown = max(0f, doorSteamCooldown - dt)
     if (mimicTimer > 0f) {
       mimicTimer = max(0f, mimicTimer - dt)
       if (mimicTimer <= 0f) {
@@ -1014,13 +1021,21 @@ class NativeGameEngine(
       }
     }
 
-    // Animate bi-parting sliding doors, airlock & locker doors smoothly so center-split retract is visible
+    // Animate bi-parting sliding doors, airlock & locker doors smoothly with hydraulic steam & damped spring swing
+    var emitSlideSteam = false
     for (d in worldState.doors) {
       val tgt = if (d.isOpen) 1f else 0f
       val diffDoor = tgt - d.openProgress
       if (abs(diffDoor) > 0.005f) {
         val rate = if (d.isOpen) 5.4f else 4.6f
         d.openProgress += diffDoor * min(1f, dt * rate)
+        if (doorSteamCooldown <= 0f && d.openProgress in 0.12f..0.82f) {
+          val c = cos(d.rotY)
+          val s = sin(d.rotY)
+          val lat = (0.35f + d.openProgress * 0.75f) * (if ((totalSimTimeSec * 10f).toInt() % 2 == 0) 1f else -1f)
+          particles.emitSmoke(d.x + c * lat, 1.35f, d.z - s * lat, 0xc8e4ee, size = 0.48f, vy = 0.70f)
+          emitSlideSteam = true
+        }
       } else {
         d.openProgress = tgt
       }
@@ -1029,13 +1044,22 @@ class NativeGameEngine(
     val diffAir = airTarget - worldState.airlockProgress
     if (abs(diffAir) > 0.005f) {
       worldState.airlockProgress += diffAir * min(1f, dt * 4.0f)
+      if (doorSteamCooldown <= 0f && worldState.airlockProgress in 0.10f..0.85f) {
+        val side = if ((totalSimTimeSec * 12f).toInt() % 2 == 0) 1f else -1f
+        particles.emitSmoke(7.0f + side * (0.4f + worldState.airlockProgress * 1.1f), 1.55f, 30.8f, 0xd4eaf4, size = 0.65f, vy = 0.90f)
+        emitSlideSteam = true
+      }
     } else {
       worldState.airlockProgress = airTarget
+    }
+    if (emitSlideSteam) {
+      doorSteamCooldown = 0.14f
     }
     for (lk in worldState.lockers) {
       if (lk.swingTimer > 0f) {
         lk.swingTimer = max(0f, lk.swingTimer - dt)
-        lk.openProgress = sin((lk.swingTimer / 0.55f) * PI.toFloat()).coerceIn(0f, 1f)
+        val u = 1f - (lk.swingTimer / 0.55f).coerceIn(0f, 1f)
+        lk.openProgress = (sin(u * PI.toFloat() * 1.35f) * kotlin.math.exp(-u * 1.9f) * 1.35f).coerceIn(0f, 1f)
       } else {
         lk.openProgress = 0f
       }
@@ -2015,8 +2039,9 @@ class NativeGameEngine(
           speakerName = l.speaker,
           roleName = "KARA KUTU KAYDI",
           lines = l.lines,
-        ) {}
-        l.lines.firstOrNull()?.let { npcSpeaker.speak("command", it) }
+          onLineSpoken = { _, line -> npcSpeaker.speak("command", line) },
+          onDone = {},
+        )
         sendActionToNet("COLLECT_LORE", l.id)
       }
       "CLUE" -> {
@@ -2095,7 +2120,9 @@ class NativeGameEngine(
             "Silah odası kapısını kilitledim... Nöbetçi duvarı delecek gibi vuruyor!",
             "Çantamdaki şok kartuşuyla yedek pili bıraktım. Kim bulursa... Sunucu odasını uyandırın.",
           ),
-        ) {}
+          onLineSpoken = { _, line -> npcSpeaker.speak("onur", line) },
+          onDone = {},
+        )
       }
       "NPC" -> {
         val npc = npcSystem.findById(prompt.targetId) ?: return
@@ -2219,22 +2246,27 @@ class NativeGameEngine(
     val s = sin(door.rotY)
     val readerX = door.x + c * 1.52f
     val readerZ = door.z - s * 1.52f
-    val seamColor = if (unlockedBurst) {
-      if (door.reqKeycard >= 2) 0x39ff88 else 0x40e8ff
-    } else {
-      0xb8d4e0
+    val seamColor = when {
+      unlockedBurst && door.reqKeycard >= 2 -> 0x39ff88
+      unlockedBurst -> 0x40e8ff
+      isOpening -> 0x39ff88
+      else -> 0xb8d4e0
     }
     if (unlockedBurst) {
       particles.emitSparks(readerX, 1.48f, readerZ, seamColor, 16, 1.15f)
       particles.emitShockwaveRing(door.x, 0.25f, door.z, seamColor, 9.5f)
+    } else if (isOpening) {
+      particles.emitSparks(readerX, 1.48f, readerZ, seamColor, 10, 0.88f)
+      particles.emitShockwaveRing(door.x, 0.24f, door.z, seamColor, 8.0f)
     }
     if (isOpening) {
-      // Sparks along the center parting seam (bottom, mid, top hydraulic track)
-      particles.emitSparks(door.x, 1.45f, door.z, 0xffb84d, 10, 0.90f)
-      particles.emitSparks(door.x, 2.55f, door.z, seamColor, 8, 0.75f)
+      // Sparks along the center parting seam (mid and top hydraulic track)
+      particles.emitSparks(door.x, 1.45f, door.z, 0xffb84d, 12, 0.95f)
+      particles.emitSparks(door.x, 2.55f, door.z, seamColor, 10, 0.80f)
     }
-    // Hydraulic steam hiss spraying outward along the left & right slide tracks
-    for (lat in floatArrayOf(-1.05f, -0.35f, 0.35f, 1.05f)) {
+    // Hydraulic steam hiss spraying outward along the left & right slide tracks (zero-GC)
+    for (i in 0 until 4) {
+      val lat = -1.05f + i * 0.70f
       val px = door.x + c * lat
       val pz = door.z - s * lat
       particles.emitSmoke(px, 0.45f, pz, 0xc4dce6, size = 0.65f, vy = 0.85f)

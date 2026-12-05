@@ -471,7 +471,7 @@ class StationNpc(val spec: NpcSpec) {
       "Hat" -> col(0x8c6d1f, mult = 0.76f, rough = 0.44f, met = 0.15f)
       "Pants" -> col(0x1f2830, mult = 0.80f, rough = 0.74f)
       "Brown" -> col(0x2e2118, mult = 0.80f, rough = 0.58f)
-      "Face" -> GlbMatOverride(r = 0.82f, g = 0.80f, b = 0.76f, roughness = 0.32f, metallic = 0.02f)
+      "Face" -> GlbMatOverride(r = 0.84f, g = 0.80f, b = 0.76f, roughness = 0.28f, metallic = 0.03f)
       else -> GlbMatOverride(
         r = (mat.baseR * 0.8f).coerceAtLeast(0.12f),
         g = (mat.baseG * 0.8f).coerceAtLeast(0.12f),
@@ -508,18 +508,44 @@ class StationNpc(val spec: NpcSpec) {
         else -> Triple("Idle", true, 1.0f)
       }
       val clip = modelAsset.findClip(clipName, "Idle")
-      val soldierAimOverlay: ((String, FloatArray, Int, FloatArray, Int) -> Unit)? =
-        if (isSoldier && isCombat) {
-          val recoilKick = recoilAmt * 0.24f
-          { nodeName, rotQuat, rotOff, _, _ ->
-            when (nodeName) {
-              "mixamorig:RightArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, 1.35f - recoilKick, 0f, 0.50f)
-              "mixamorig:RightForeArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, 0.50f + recoilKick * 0.35f, 0f, 0.20f)
-              "mixamorig:LeftArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, -1.40f + recoilKick * 0.5f, 0f, 0.40f)
-              "mixamorig:LeftForeArm" -> GlbAnimator.rotateJointEuler(rotQuat, rotOff, 0.60f, 0f, 0f)
+      val breathPhase = timeSec * (if (isCombat) 3.4f else 1.9f) + x * 0.7f
+      val breathX = sin(breathPhase) * (if (isCombat) 0.045f else 0.024f)
+      val swayZ = sin(breathPhase * 0.5f) * 0.018f + (animState.turnRate * 0.05f).coerceIn(-0.14f, 0.14f)
+      val talkAmt = if (jawDrop > 0.002f) (jawDrop * 12f).coerceIn(0f, 1f) else 0f
+      val talkGesture = talkAmt * sin(timeSec * 5.2f + x)
+      val recoilKick = recoilAmt * 0.24f
+      val npcJointOverlay: ((String, FloatArray, Int, FloatArray, Int) -> Unit)? =
+        if (state == "FALLEN") null else { nodeName, rotQuat, rotOff, _, _ ->
+          when (nodeName) {
+            "mixamorig:Spine1", "mixamorig:Spine2", "Spine_1", "Spine_2", "Torso" -> {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, breathX + talkGesture * 0.025f, headYaw * 0.14f, swayZ)
+            }
+            "mixamorig:Head", "Head" -> {
+              val talkNod = if (talkAmt > 0.02f) sin(timeSec * 8.5f) * (0.04f + 0.04f * talkAmt) else sin(timeSec * 1.3f + z) * 0.04f
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, headPitch * 0.6f + talkNod, headYaw * 0.45f, talkGesture * 0.04f)
+            }
+            "mixamorig:RightArm", "UpperArm.R" -> if (isSoldier && isCombat) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, 1.35f - recoilKick, 0f, 0.50f)
+            } else if (!isCombat && talkAmt > 0.05f) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, -0.22f * talkAmt + talkGesture * 0.18f, 0f, 0.08f * talkAmt)
+            }
+            "mixamorig:RightForeArm", "Forearm.R" -> if (isSoldier && isCombat) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, 0.50f + recoilKick * 0.35f, 0f, 0.20f)
+            } else if (!isCombat && talkAmt > 0.05f) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, -0.35f * talkAmt + sin(timeSec * 6.4f) * 0.16f * talkAmt, 0f, 0f)
+            }
+            "mixamorig:LeftArm", "UpperArm.L" -> if (isSoldier && isCombat) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, -1.40f + recoilKick * 0.5f, 0f, 0.40f)
+            } else if (!isCombat && talkAmt > 0.05f) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, -0.14f * talkAmt - talkGesture * 0.12f, 0f, -0.06f * talkAmt)
+            }
+            "mixamorig:LeftForeArm", "Forearm.L" -> if (isSoldier && isCombat) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, 0.60f, 0f, 0f)
+            } else if (!isCombat && talkAmt > 0.05f) {
+              GlbAnimator.rotateJointEuler(rotQuat, rotOff, -0.24f * talkAmt + cos(timeSec * 5.8f) * 0.12f * talkAmt, 0f, 0f)
             }
           }
-        } else null
+        }
 
       st.push()
       st.translate(x, 0f, z)
@@ -533,7 +559,7 @@ class StationNpc(val spec: NpcSpec) {
         loop = loop,
         rate = rate,
         transitionSec = 0.18f,
-        jointOverlay = soldierAimOverlay,
+        jointOverlay = npcJointOverlay,
         matResolver = { mat -> resolveNpcMat(mat) },
       )
 

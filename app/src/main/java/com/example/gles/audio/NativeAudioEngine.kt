@@ -31,8 +31,8 @@ import kotlin.random.Random
 class NativeAudioEngine {
 
   companion object {
-    const val SAMPLE_RATE = 24_000
-    private const val CHUNK_FRAMES = 512
+    const val SAMPLE_RATE = 44_100
+    private const val CHUNK_FRAMES = 1024
     private const val MAX_VOICES = 40
     private const val TWO_PI = (2.0 * PI).toFloat()
   }
@@ -162,27 +162,9 @@ class NativeAudioEngine {
 
   private val clips: Map<ClipId, FloatArray> by lazy { loadAllClips(assetManager) }
 
-  private fun loadAllClips(assets: AssetManager?): Map<ClipId, FloatArray> {
-    val map = HashMap<ClipId, FloatArray>(ClipId.entries.size)
-    if (assets != null) {
-      for (clipId in ClipId.entries) {
-        val wavSamples = runCatching {
-          assets.open("audio/${clipId.name.lowercase()}.wav").use { decodePcm16Wav(it) }
-        }.getOrNull()
-        if (wavSamples != null && wavSamples.isNotEmpty()) {
-          map[clipId] = wavSamples
-        }
-      }
-    }
-    if (map.size < ClipId.entries.size) {
-      val fallback = ClipSynthesizer.buildAll(SAMPLE_RATE)
-      for (clipId in ClipId.entries) {
-        if (!map.containsKey(clipId)) {
-          fallback[clipId]?.let { map[clipId] = it }
-        }
-      }
-    }
-    return map
+  private fun loadAllClips(@Suppress("UNUSED_PARAMETER") assets: AssetManager?): Map<ClipId, FloatArray> {
+    // Generate crisp 44.1kHz multi-layered acoustic foley directly instead of loading legacy 24kHz wavs.
+    return ClipSynthesizer.buildAll(SAMPLE_RATE)
   }
 
   private fun decodePcm16Wav(stream: InputStream): FloatArray? {
@@ -852,7 +834,7 @@ class NativeAudioEngine {
     val key = speakerKey.lowercase()
     val isRadio = key.contains("murat") || key.contains("demir") || key.contains("deniz") || key.contains("zeynep") || key.contains("komuta") || key.contains("command")
     if (isRadio) {
-      enqueue(ClipId.NPC_SQUELCH, gain = 0.34f, reverbSend = 0.1f)
+      enqueue(ClipId.NPC_SQUELCH, gain = 0.22f, reverbSend = 0.06f)
     }
     if (!hasNativeTts) {
       val voiceClip = when {
@@ -861,7 +843,7 @@ class NativeAudioEngine {
         key.contains("murat") || key.contains("demir") || key.contains("komuta") || key.contains("command") -> ClipId.NPC_VOICE_SECURITY
         else -> ClipId.NPC_VOICE_DEFAULT
       }
-      enqueue(voiceClip, gain = 0.46f, pitch = 0.96f + (lineIdx % 3) * 0.04f, reverbSend = 0.14f)
+      enqueue(voiceClip, gain = 0.42f, pitch = 0.96f + (lineIdx % 3) * 0.04f, reverbSend = 0.14f)
     }
   }
 
@@ -1016,47 +998,54 @@ class NativeAudioEngine {
         }
       }
 
-      // 2. Continuous Bunker Ambience + Adaptive Horror Tension Pad
+      // 2. Continuous Bunker Ambience (sub-HVAC room tone + subtle air duct + warm bowed contrabass tension)
       if (!muted && smoothedAmbGain > 0.002f) {
         val inc1 = TWO_PI * 46f / SAMPLE_RATE
         val inc2 = TWO_PI * 69.2f / SAMPLE_RATE
-        val pInc1 = TWO_PI * 146.83f / SAMPLE_RATE
-        val pInc2 = TWO_PI * 155.56f / SAMPLE_RATE
+        val pInc1 = TWO_PI * 73.42f / SAMPLE_RATE
+        val pInc2 = TWO_PI * 77.78f / SAMPLE_RATE
+        val humAlpha = (TWO_PI * 135f / SAMPLE_RATE).coerceIn(0.01f, 0.25f)
+        val ventAlpha = (TWO_PI * 310f / SAMPLE_RATE).coerceIn(0.02f, 0.18f)
+        val padAlpha = (TWO_PI * 380f / SAMPLE_RATE).coerceIn(0.02f, 0.22f)
 
         for (i in 0 until CHUNK_FRAMES) {
-          // Fast LCG white noise [-1, 1]
           noiseSeed = (noiseSeed * 1664525L + 1013904223L) and 0xFFFFFFFFL
           val white = ((noiseSeed ushr 16).toInt() / 32768f) - 1f
 
-          // Sawtooth 46Hz + triangle 69.2Hz lowpassed
-          val saw1 = (humPhase1 / PI.toFloat()) - 1f
-          val tri2 = 1f - 4f * abs((humPhase2 / TWO_PI) - 0.5f)
-          humLp = humLp * 0.94f + (saw1 * 0.55f + tri2 * 0.45f) * 0.06f
+          // Smooth bandlimited machinery hum (no aliasing sawtooth buzz)
+          val h1 = sin(humPhase1) * 0.65f + sin(humPhase1 * 2f) * 0.25f
+          val h2 = sin(humPhase2) * 0.55f + sin(humPhase2 * 2f) * 0.18f
+          humLp += ((h1 * 0.58f + h2 * 0.42f) - humLp) * humAlpha
           humPhase1 = (humPhase1 + inc1).let { if (it >= TWO_PI) it - TWO_PI else it }
           humPhase2 = (humPhase2 + inc2).let { if (it >= TWO_PI) it - TWO_PI else it }
 
-          // Ventilation bandpass hiss
-          ventBp1 += 0.085f * (white - ventBp1 - ventBp2 * 0.8f)
-          ventBp2 += 0.085f * ventBp1
+          // Soft stereo ventilation air rush
+          ventBp1 += ventAlpha * (white - ventBp1 - ventBp2 * 0.85f)
+          ventBp2 += ventAlpha * ventBp1
 
-          // Dissonant minor-second string tension pad
-          val pSaw1 = (padPhase1 / PI.toFloat()) - 1f
-          val pSaw2 = (padPhase2 / PI.toFloat()) - 1f
+          // Bowed contrabass tension cluster (fundamental + 2nd + 3rd harmonic filtered warm)
+          val str1 = sin(padPhase1) * 0.62f + sin(padPhase1 * 2f) * 0.28f + sin(padPhase1 * 3f) * 0.12f
+          val str2 = sin(padPhase2) * 0.62f + sin(padPhase2 * 2f) * 0.28f + sin(padPhase2 * 3f) * 0.12f
           padPhase1 = (padPhase1 + pInc1).let { if (it >= TWO_PI) it - TWO_PI else it }
           padPhase2 = (padPhase2 + pInc2).let { if (it >= TWO_PI) it - TWO_PI else it }
-          padBp1 += 0.115f * ((pSaw1 + pSaw2) * 0.5f - padBp1 - padBp2 * 0.72f)
-          padBp2 += 0.115f * padBp1
+          padBp1 += padAlpha * (((str1 + str2) * 0.5f) - padBp1 - padBp2 * 0.78f)
+          padBp2 += padAlpha * padBp1
 
-          val ambSample = humLp * 0.22f * smoothedAmbGain +
-            ventBp2 * 0.065f * smoothedAmbGain +
-            padBp2 * (0.18f * smoothedPadGain)
+          val ambL = humLp * 0.14f * smoothedAmbGain +
+            (ventBp2 * 0.048f + ventBp1 * 0.016f) * smoothedAmbGain +
+            padBp2 * (0.14f * smoothedPadGain)
+          val ambR = humLp * 0.14f * smoothedAmbGain +
+            (ventBp2 * 0.048f - ventBp1 * 0.016f) * smoothedAmbGain +
+            padBp2 * (0.14f * smoothedPadGain)
 
-          mixL[i] += ambSample
-          mixR[i] += ambSample
+          mixL[i] += ambL
+          mixR[i] += ambR
         }
       }
 
-      // 3. Stereo Concrete Reverb + Soft-Knee Compressor -> PCM16
+      // 3. Stereo Damped Concrete Reverb + Soft-Knee Compressor -> PCM16
+      val revDamp = (TWO_PI * 2400f / SAMPLE_RATE).coerceIn(0.12f, 0.65f)
+      val revKeep = 1f - revDamp
       for (i in 0 until CHUNK_FRAMES) {
         var l = mixL[i]
         var r = mixR[i]
@@ -1067,18 +1056,18 @@ class NativeAudioEngine {
           val t3 = (revWrite - tap3 + delayLen) % delayLen
           val t4 = (revWrite - tap4 + delayLen) % delayLen
 
-          val wetL = (revBufL[t1] + revBufR[t2] * 0.82f + revBufL[t3] * 0.64f + revBufR[t4] * 0.45f) * 0.34f
-          val wetR = (revBufR[t1] + revBufL[t2] * 0.82f + revBufR[t3] * 0.64f + revBufL[t4] * 0.45f) * 0.34f
+          val wetL = (revBufL[t1] + revBufR[t2] * 0.80f + revBufL[t3] * 0.62f + revBufR[t4] * 0.44f) * 0.34f
+          val wetR = (revBufR[t1] + revBufL[t2] * 0.80f + revBufR[t3] * 0.62f + revBufL[t4] * 0.44f) * 0.34f
 
-          revLpL = revLpL * 0.45f + wetL * 0.55f
-          revLpR = revLpR * 0.45f + wetR * 0.55f
+          revLpL = revLpL * revKeep + wetL * revDamp
+          revLpR = revLpR * revKeep + wetR * revDamp
 
-          revBufL[revWrite] = (revIn[i] + revLpR * 0.48f).coerceIn(-1.5f, 1.5f)
-          revBufR[revWrite] = (revIn[i] + revLpL * 0.48f).coerceIn(-1.5f, 1.5f)
+          revBufL[revWrite] = (revIn[i] + revLpR * 0.46f).coerceIn(-1.5f, 1.5f)
+          revBufR[revWrite] = (revIn[i] + revLpL * 0.46f).coerceIn(-1.5f, 1.5f)
           revWrite = (revWrite + 1) % delayLen
 
-          l += revLpL * 0.42f
-          r += revLpR * 0.42f
+          l += revLpL * 0.44f
+          r += revLpR * 0.44f
         }
 
         // Apply master volume + smooth soft-knee saturation (prevents speaker clipping)
@@ -1248,387 +1237,502 @@ class NativeAudioEngine {
           data[i] = y0
         }
       }
+
+      fun addFormantRoar(
+        durSec: Float,
+        f0Start: Float,
+        f0End: Float,
+        formant1: Float,
+        formant2: Float,
+        gutturalHz: Float,
+        amp: Float,
+      ) {
+        val len = (durSec * sr).toInt().coerceIn(32, buf.size)
+        val temp = FloatArray(len)
+        val rng = Random(f0Start.toBits() xor formant1.toBits())
+        var gPh = 0.0
+        var sPh = 0.0
+        var bLp = 0f
+        for (i in 0 until len) {
+          val u = i.toFloat() / len
+          val t = i.toFloat() / sr
+          val gut = sin(t * gutturalHz * TWO_PI)
+          val f = (f0Start + (f0End - f0Start) * u) * (1f + 0.13f * gut)
+          gPh += f.toDouble() / sr
+          sPh += (f * 0.5).toDouble() / sr
+          val gp = (gPh - gPh.toLong()).toFloat() * TWO_PI
+          val sp = (sPh - sPh.toLong()).toFloat() * TWO_PI
+          val glot = sin(gp) * 0.50f + sin(gp * 2f) * 0.34f + sin(gp * 3f) * 0.22f + sin(gp * 4f) * 0.14f
+          val sub = sin(sp) * 0.45f
+          val white = rng.nextFloat() * 2f - 1f
+          bLp += (white - bLp) * 0.32f
+          temp[i] = glot * (0.72f + 0.28f * abs(gut)) + sub * 0.5f + bLp * 0.48f
+        }
+        val r1 = temp.copyOf()
+        val r2 = temp.copyOf()
+        applyBiquadBandpass(r1, sr, formant1, formant1 * 0.88f, 3.0f)
+        applyBiquadBandpass(r2, sr, formant2, formant2 * 0.85f, 3.6f)
+        val att = (0.045f * sr).toInt().coerceAtLeast(1)
+        for (i in 0 until len) {
+          val u = i.toFloat() / len
+          val env = if (i < att) i.toFloat() / att else (1f - u).pow(0.8f)
+          val mixed = r1[i] * 1.15f + r2[i] * 0.85f + temp[i] * 0.18f
+          buf[i] += kotlin.math.tanh((mixed * 1.45f).toDouble()).toFloat() * env * amp
+        }
+      }
+
+      fun addBowedString(
+        startSec: Float,
+        durSec: Float,
+        freqStart: Float,
+        freqEnd: Float,
+        lpfHz: Float,
+        amp: Float,
+        attackSec: Float = 0.28f,
+      ) {
+        val s0 = (startSec * sr).toInt().coerceIn(0, buf.size)
+        val len = (durSec * sr).toInt().coerceAtLeast(1)
+        val s1 = (s0 + len).coerceAtMost(buf.size)
+        val att = (attackSec * sr).toInt().coerceAtLeast(1)
+        val rng = Random(freqStart.toBits() xor lpfHz.toBits())
+        var p1 = 0.0; var p2 = 0.31; var p3 = 0.67
+        var lp1 = 0f; var lp2 = 0f
+        val alpha = (TWO_PI * lpfHz / sr).coerceIn(0.015f, 0.42f)
+        for (i in 0 until (s1 - s0)) {
+          val u = i.toFloat() / len
+          val t = i.toFloat() / sr
+          val f = freqStart + (freqEnd - freqStart) * u
+          val vib = sin(t * 4.5f * TWO_PI) * 0.0042f * f
+          p1 += (f * 0.9955f + vib) / sr; p1 -= p1.toLong()
+          p2 += (f + vib) / sr; p2 -= p2.toLong()
+          p3 += (f * 1.0052f - vib * 0.7f) / sr; p3 -= p3.toLong()
+          val a1 = p1.toFloat() * TWO_PI
+          val a2 = p2.toFloat() * TWO_PI
+          val a3 = p3.toFloat() * TWO_PI
+          val raw = ((sin(a1) * 0.62f + sin(a1 * 2f) * 0.28f + sin(a1 * 3f) * 0.14f) +
+            (sin(a2) * 0.62f + sin(a2 * 2f) * 0.28f + sin(a2 * 3f) * 0.14f) +
+            (sin(a3) * 0.62f + sin(a3 * 2f) * 0.28f + sin(a3 * 3f) * 0.14f)) * 0.34f +
+            (rng.nextFloat() * 2f - 1f) * 0.035f
+          lp1 += (raw - lp1) * alpha
+          lp2 += (lp1 - lp2) * alpha
+          val env = if (i < att) (i.toFloat() / att) else (1f - u).coerceIn(0f, 1f)
+          buf[s0 + i] += lp2 * env * amp
+        }
+      }
+
+      fun addDualPhaseStep(
+        heelBodyTopHz: Float,
+        heelBodyBotHz: Float,
+        gritHz: Float,
+        toeHz: Float,
+        metalRingHz: Float,
+        gain: Float,
+      ) {
+        // Phase 1: Heel strike low chest thump + floor grit impulse
+        addTone(0f, 0.11f, OscType.SINE, heelBodyTopHz, heelBodyBotHz, gain * 0.72f, 0.002f, 0.003f)
+        addNoise(0f, 0.048f, 0.05f, gain * 0.42f, 0.002f, 0.002f, gritHz, gritHz * 0.48f, 1.35f)
+        if (metalRingHz > 0f) {
+          addTone(0.004f, 0.20f, OscType.SINE, metalRingHz, metalRingHz * 0.92f, gain * 0.24f, 0.002f, 0.002f)
+          addTone(0.004f, 0.15f, OscType.SINE, metalRingHz * 1.56f, metalRingHz * 1.48f, gain * 0.15f, 0.002f, 0.002f)
+        }
+        // Phase 2: Toe roll shift (+48ms)
+        addTone(0.048f, 0.072f, OscType.SINE, heelBodyTopHz * 1.15f, heelBodyBotHz * 1.25f, gain * 0.36f, 0.002f, 0.003f)
+        addNoise(0.048f, 0.055f, 0.04f, gain * 0.32f, 0.002f, 0.003f, toeHz, toeHz * 0.55f, 1.45f)
+      }
     }
 
     fun buildAll(sr: Int): Map<ClipId, FloatArray> {
-      val map = HashMap<ClipId, FloatArray>(64)
+      val map = HashMap<ClipId, FloatArray>(96)
 
-      // Concrete Steps
-      map[ClipId.STEP_CONCRETE_0] = SynthCanvas(sr, 0.14f).apply {
-        addTone(0f, 0.10f, OscType.SINE, 102f, 28f, 0.48f, 0.002f, 0.005f)
-        addNoise(0f, 0.07f, 0.05f, 0.24f, 0.002f, 0.006f, 1320f, 1100f, 1.4f)
+      // Realistic Dual-Phase Human Footsteps (Concrete, Metal Grate, Tile, Wet Puddle)
+      map[ClipId.STEP_CONCRETE_0] = SynthCanvas(sr, 0.16f).apply {
+        addDualPhaseStep(98f, 30f, gritHz = 1120f, toeHz = 1480f, metalRingHz = 0f, gain = 0.62f)
       }.buf
-      map[ClipId.STEP_CONCRETE_1] = SynthCanvas(sr, 0.14f).apply {
-        addTone(0f, 0.10f, OscType.SINE, 94f, 26f, 0.46f, 0.002f, 0.005f)
-        addNoise(0f, 0.068f, 0.05f, 0.22f, 0.002f, 0.006f, 1480f, 1220f, 1.5f)
+      map[ClipId.STEP_CONCRETE_1] = SynthCanvas(sr, 0.16f).apply {
+        addDualPhaseStep(91f, 28f, gritHz = 1240f, toeHz = 1560f, metalRingHz = 0f, gain = 0.60f)
       }.buf
 
-      // Metal Grate Steps
-      map[ClipId.STEP_METAL_0] = SynthCanvas(sr, 0.25f).apply {
-        addTone(0f, 0.16f, OscType.TRIANGLE, 340f, 118f, 0.36f, 0.002f, 0.004f)
-        addTone(0f, 0.22f, OscType.SINE, 610f, 520f, 0.16f, 0.002f, 0.005f)
-        addNoise(0f, 0.06f, 0.04f, 0.18f, 0.002f, 0.004f, 2350f, 2100f, 3.2f)
+      map[ClipId.STEP_METAL_0] = SynthCanvas(sr, 0.26f).apply {
+        addDualPhaseStep(122f, 36f, gritHz = 2150f, toeHz = 2500f, metalRingHz = 328f, gain = 0.56f)
       }.buf
-      map[ClipId.STEP_METAL_1] = SynthCanvas(sr, 0.25f).apply {
-        addTone(0f, 0.16f, OscType.TRIANGLE, 368f, 124f, 0.36f, 0.002f, 0.004f)
-        addTone(0f, 0.22f, OscType.SINE, 645f, 540f, 0.16f, 0.002f, 0.005f)
-        addNoise(0f, 0.06f, 0.04f, 0.18f, 0.002f, 0.004f, 2480f, 2200f, 3.2f)
+      map[ClipId.STEP_METAL_1] = SynthCanvas(sr, 0.26f).apply {
+        addDualPhaseStep(128f, 38f, gritHz = 2320f, toeHz = 2640f, metalRingHz = 352f, gain = 0.56f)
       }.buf
 
-      // Ceramic Tile Steps
-      map[ClipId.STEP_TILE_0] = SynthCanvas(sr, 0.11f).apply {
-        addTone(0f, 0.075f, OscType.SINE, 175f, 42f, 0.36f, 0.002f, 0.004f)
-        addNoise(0f, 0.045f, 0.04f, 0.22f, 0.002f, 0.004f, 1480f, 1380f, 2.6f)
+      map[ClipId.STEP_TILE_0] = SynthCanvas(sr, 0.14f).apply {
+        addDualPhaseStep(144f, 40f, gritHz = 1650f, toeHz = 1920f, metalRingHz = 0f, gain = 0.52f)
       }.buf
-      map[ClipId.STEP_TILE_1] = SynthCanvas(sr, 0.11f).apply {
-        addTone(0f, 0.075f, OscType.SINE, 188f, 46f, 0.36f, 0.002f, 0.004f)
-        addNoise(0f, 0.045f, 0.04f, 0.22f, 0.002f, 0.004f, 1610f, 1440f, 2.6f)
+      map[ClipId.STEP_TILE_1] = SynthCanvas(sr, 0.14f).apply {
+        addDualPhaseStep(152f, 42f, gritHz = 1760f, toeHz = 2040f, metalRingHz = 0f, gain = 0.52f)
       }.buf
 
-      // Wet Puddle Steps (squelch + splash sweep + 3 water droplet fizz tails)
-      map[ClipId.STEP_PUDDLE_0] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.11f, OscType.SINE, 145f, 48f, 0.36f, 0.002f, 0.005f)
-        addNoise(0f, 0.20f, 0.02f, 0.42f, 0.002f, 0.02f, 1180f, 360f, 1.8f)
-        addTone(0.06f, 0.032f, OscType.SINE, 1850f, 980f, 0.10f, 0.002f, 0.003f)
-        addTone(0.11f, 0.032f, OscType.SINE, 2270f, 1120f, 0.09f, 0.002f, 0.003f)
-        addTone(0.16f, 0.032f, OscType.SINE, 2690f, 1280f, 0.08f, 0.002f, 0.003f)
+      map[ClipId.STEP_PUDDLE_0] = SynthCanvas(sr, 0.28f).apply {
+        addDualPhaseStep(118f, 36f, gritHz = 1080f, toeHz = 620f, metalRingHz = 0f, gain = 0.50f)
+        addNoise(0.015f, 0.22f, 0.04f, 0.44f, 0.002f, 0.018f, 1650f, 420f, 1.5f)
+        addTone(0.075f, 0.036f, OscType.SINE, 1620f, 2240f, 0.08f, 0.002f, 0.003f)
+        addTone(0.145f, 0.034f, OscType.SINE, 1980f, 2650f, 0.07f, 0.002f, 0.003f)
       }.buf
-      map[ClipId.STEP_PUDDLE_1] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.11f, OscType.SINE, 158f, 52f, 0.36f, 0.002f, 0.005f)
-        addNoise(0f, 0.20f, 0.02f, 0.42f, 0.002f, 0.02f, 1320f, 390f, 1.8f)
-        addTone(0.05f, 0.032f, OscType.SINE, 1980f, 1020f, 0.10f, 0.002f, 0.003f)
-        addTone(0.10f, 0.032f, OscType.SINE, 2410f, 1190f, 0.09f, 0.002f, 0.003f)
-        addTone(0.15f, 0.032f, OscType.SINE, 2810f, 1340f, 0.08f, 0.002f, 0.003f)
+      map[ClipId.STEP_PUDDLE_1] = SynthCanvas(sr, 0.28f).apply {
+        addDualPhaseStep(126f, 38f, gritHz = 1190f, toeHz = 660f, metalRingHz = 0f, gain = 0.50f)
+        addNoise(0.012f, 0.22f, 0.04f, 0.44f, 0.002f, 0.018f, 1780f, 460f, 1.5f)
+        addTone(0.068f, 0.036f, OscType.SINE, 1740f, 2380f, 0.08f, 0.002f, 0.003f)
+        addTone(0.132f, 0.034f, OscType.SINE, 2100f, 2820f, 0.07f, 0.002f, 0.003f)
       }.buf
 
-      // Monster footsteps
-      map[ClipId.MONSTER_STEP_CONCRETE] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.20f, OscType.TRIANGLE, 88f, 22f, 0.65f, 0.002f, 0.006f)
-        addNoise(0f, 0.10f, 0.06f, 0.28f, 0.002f, 0.008f, 1350f, 950f, 1.5f)
+      // Heavy Monster & Armor Footsteps
+      map[ClipId.MONSTER_STEP_CONCRETE] = SynthCanvas(sr, 0.28f).apply {
+        addDualPhaseStep(82f, 22f, gritHz = 960f, toeHz = 1280f, metalRingHz = 0f, gain = 0.82f)
+        addTone(0f, 0.22f, OscType.SINE, 66f, 21f, 0.62f, 0.002f, 0.005f)
       }.buf
-      map[ClipId.MONSTER_STEP_METAL] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.20f, OscType.SAWTOOTH, 128f, 26f, 0.56f, 0.002f, 0.006f)
-        addNoise(0f, 0.10f, 0.06f, 0.32f, 0.002f, 0.008f, 2100f, 1800f, 2.2f)
+      map[ClipId.MONSTER_STEP_METAL] = SynthCanvas(sr, 0.28f).apply {
+        addDualPhaseStep(92f, 24f, gritHz = 1850f, toeHz = 2200f, metalRingHz = 250f, gain = 0.78f)
+        addTone(0f, 0.22f, OscType.SINE, 72f, 23f, 0.56f, 0.002f, 0.005f)
       }.buf
-      map[ClipId.MONSTER_STEP_PUDDLE] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.19f, OscType.TRIANGLE, 92f, 24f, 0.58f, 0.002f, 0.006f)
-        addNoise(0f, 0.17f, 0.04f, 0.44f, 0.002f, 0.015f, 920f, 340f, 1.8f)
-      }.buf
-
-      // Stalker sonar & claws
-      map[ClipId.STALKER_SONAR_PATROL] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.22f, OscType.SINE, 940f, 390f, 0.46f, 0.002f, 0.01f)
-      }.buf
-      map[ClipId.STALKER_SONAR_ALERT] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.22f, OscType.SAWTOOTH, 1560f, 660f, 0.46f, 0.002f, 0.008f)
-      }.buf
-      map[ClipId.STALKER_CLAW_CONCRETE] = SynthCanvas(sr, 0.12f).apply {
-        addTone(0f, 0.048f, OscType.TRIANGLE, 620f, 160f, 0.38f, 0.002f, 0.003f)
-        addTone(0.055f, 0.048f, OscType.TRIANGLE, 732f, 170f, 0.36f, 0.002f, 0.003f)
-      }.buf
-      map[ClipId.STALKER_CLAW_METAL] = SynthCanvas(sr, 0.12f).apply {
-        addTone(0f, 0.048f, OscType.TRIANGLE, 980f, 220f, 0.40f, 0.002f, 0.003f)
-        addTone(0.055f, 0.048f, OscType.TRIANGLE, 1156f, 240f, 0.38f, 0.002f, 0.003f)
-      }.buf
-      map[ClipId.STALKER_CLAW_TILE] = SynthCanvas(sr, 0.12f).apply {
-        addTone(0f, 0.048f, OscType.TRIANGLE, 1240f, 260f, 0.40f, 0.002f, 0.003f)
-        addTone(0.055f, 0.048f, OscType.TRIANGLE, 1463f, 280f, 0.38f, 0.002f, 0.003f)
+      map[ClipId.MONSTER_STEP_PUDDLE] = SynthCanvas(sr, 0.28f).apply {
+        addDualPhaseStep(86f, 23f, gritHz = 980f, toeHz = 460f, metalRingHz = 0f, gain = 0.74f)
+        addNoise(0.015f, 0.22f, 0.06f, 0.50f, 0.002f, 0.014f, 1280f, 360f, 1.6f)
       }.buf
 
-      // Crawler skitter & hiss
-      map[ClipId.CRAWLER_STEP] = SynthCanvas(sr, 0.14f).apply {
-        addNoise(0f, 0.032f, 0.04f, 0.34f, 0.002f, 0.004f, 1720f, 1600f, 2.8f)
-        addNoise(0.036f, 0.032f, 0.04f, 0.30f, 0.002f, 0.004f, 2120f, 1960f, 2.8f)
-        addNoise(0.072f, 0.032f, 0.04f, 0.25f, 0.002f, 0.004f, 2490f, 2320f, 2.8f)
+      // Stalker acoustic bio-echolocation & sharp talons
+      map[ClipId.STALKER_SONAR_PATROL] = SynthCanvas(sr, 0.34f).apply {
+        addNoise(0f, 0.022f, 0.1f, 0.42f, 0.002f, 0.001f, 2200f, 1200f, 2.2f)
+        addTone(0f, 0.30f, OscType.SINE, 890f, 820f, 0.38f, 0.002f, 0.004f)
+        addTone(0f, 0.22f, OscType.SINE, 1340f, 1260f, 0.18f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.CRAWLER_HISS] = SynthCanvas(sr, 0.11f).apply {
-        addNoise(0f, 0.09f, 0.04f, 0.42f, 0.002f, 0.006f, 2650f, 2100f, 2.4f)
+      map[ClipId.STALKER_SONAR_ALERT] = SynthCanvas(sr, 0.34f).apply {
+        addNoise(0f, 0.025f, 0.1f, 0.48f, 0.002f, 0.001f, 3100f, 1650f, 2.0f)
+        addTone(0f, 0.30f, OscType.SINE, 1280f, 1140f, 0.42f, 0.002f, 0.004f)
+        addTone(0f, 0.24f, OscType.SINE, 1920f, 1740f, 0.24f, 0.002f, 0.004f)
       }.buf
-
-      // Nobetci Heavy Step (servo whine + steel clank + sub thud)
-      map[ClipId.HEAVY_STEP] = SynthCanvas(sr, 0.32f).apply {
-        addNoise(0f, 0.11f, 0.04f, 0.24f, 0.002f, 0.008f, 1450f, 720f, 2.6f)
-        addTone(0.03f, 0.14f, OscType.TRIANGLE, 220f, 76f, 0.38f, 0.002f, 0.005f)
-        addTone(0.03f, 0.25f, OscType.SINE, 64f, 22f, 0.72f, 0.002f, 0.006f)
+      map[ClipId.STALKER_CLAW_CONCRETE] = SynthCanvas(sr, 0.14f).apply {
+        addNoise(0f, 0.028f, 0.06f, 0.36f, 0.002f, 0.002f, 1900f, 920f, 2.4f)
+        addNoise(0.055f, 0.028f, 0.06f, 0.32f, 0.002f, 0.002f, 2150f, 1080f, 2.4f)
+        addTone(0f, 0.04f, OscType.SINE, 480f, 160f, 0.22f, 0.002f, 0.002f)
       }.buf
-
-      // Monster Roars
-      map[ClipId.ROAR_YANKI] = SynthCanvas(sr, 0.64f).apply {
-        addTone(0f, 0.58f, OscType.SAWTOOTH, 106f, 48f, 0.36f, 0.002f, 0.02f)
-        addTone(0f, 0.58f, OscType.SAWTOOTH, 159f, 72f, 0.34f, 0.002f, 0.02f)
-        addTone(0f, 0.58f, OscType.SAWTOOTH, 328f, 148f, 0.28f, 0.002f, 0.02f)
-        addNoise(0f, 0.46f, 0.04f, 0.36f, 0.002f, 0.03f, 1200f, 820f, 1.6f)
+      map[ClipId.STALKER_CLAW_METAL] = SynthCanvas(sr, 0.15f).apply {
+        addNoise(0f, 0.028f, 0.06f, 0.38f, 0.002f, 0.002f, 2800f, 1600f, 3.0f)
+        addTone(0f, 0.12f, OscType.SINE, 940f, 890f, 0.20f, 0.002f, 0.002f)
+        addNoise(0.055f, 0.028f, 0.06f, 0.34f, 0.002f, 0.002f, 3100f, 1750f, 3.0f)
       }.buf
-      map[ClipId.ROAR_GOLGE] = SynthCanvas(sr, 0.58f).apply {
-        addTone(0f, 0.52f, OscType.SINE, 1120f, 504f, 0.34f, 0.002f, 0.04f)
-        addTone(0f, 0.52f, OscType.SINE, 1680f, 756f, 0.32f, 0.002f, 0.04f)
-        addTone(0f, 0.52f, OscType.SAWTOOTH, 560f, 252f, 0.26f, 0.002f, 0.04f)
-        addNoise(0f, 0.45f, 0.03f, 0.32f, 0.002f, 0.04f, 2400f, 1600f, 1.8f)
-      }.buf
-      map[ClipId.ROAR_SURUNGEN] = SynthCanvas(sr, 0.50f).apply {
-        addTone(0f, 0.14f, OscType.SAWTOOTH, 340f, 510f, 0.30f, 0.26f, 0.01f, expFreq = false)
-        addTone(0.14f, 0.32f, OscType.SAWTOOTH, 510f, 110f, 0.28f, 0.002f, 0.005f)
-        addTone(0f, 0.45f, OscType.SAWTOOTH, 510f, 130f, 0.24f, 0.002f, 0.02f)
-        addNoise(0f, 0.42f, 0.05f, 0.34f, 0.002f, 0.02f, 2200f, 1400f, 1.9f)
-      }.buf
-      map[ClipId.ROAR_NOBETCI] = SynthCanvas(sr, 0.72f).apply {
-        addTone(0f, 0.66f, OscType.SAWTOOTH, 68f, 39f, 0.38f, 0.002f, 0.025f)
-        addTone(0f, 0.66f, OscType.SAWTOOTH, 102f, 59f, 0.34f, 0.002f, 0.025f)
-        addTone(0f, 0.66f, OscType.SAWTOOTH, 148f, 86f, 0.30f, 0.002f, 0.025f)
-        addNoise(0f, 0.48f, 0.03f, 0.30f, 0.002f, 0.03f, 950f, 650f, 1.5f)
+      map[ClipId.STALKER_CLAW_TILE] = SynthCanvas(sr, 0.14f).apply {
+        addNoise(0f, 0.026f, 0.06f, 0.36f, 0.002f, 0.002f, 2400f, 1280f, 2.6f)
+        addNoise(0.052f, 0.026f, 0.06f, 0.32f, 0.002f, 0.002f, 2600f, 1420f, 2.6f)
       }.buf
 
-      // Skinwalker uncanny mimicry sequence
+      // TAVAN-11 / SURUNGEN-07 Chitinous Claw Skitter & Wet Hiss
+      map[ClipId.CRAWLER_STEP] = SynthCanvas(sr, 0.15f).apply {
+        addNoise(0f, 0.026f, 0.05f, 0.38f, 0.002f, 0.002f, 2450f, 1380f, 2.8f)
+        addTone(0f, 0.02f, OscType.SINE, 420f, 180f, 0.20f, 0.002f, 0.001f)
+        addNoise(0.042f, 0.026f, 0.05f, 0.34f, 0.002f, 0.002f, 2780f, 1550f, 2.8f)
+        addNoise(0.086f, 0.026f, 0.05f, 0.28f, 0.002f, 0.002f, 3100f, 1720f, 2.8f)
+      }.buf
+      map[ClipId.CRAWLER_HISS] = SynthCanvas(sr, 0.16f).apply {
+        addNoise(0f, 0.14f, 0.05f, 0.44f, 0.002f, 0.006f, 3200f, 1950f, 2.0f)
+        addNoise(0.01f, 0.06f, 0.04f, 0.24f, 0.002f, 0.004f, 4800f, 3400f, 1.8f)
+      }.buf
+
+      // NOBETCI-09 Armored Hydraulic Step
+      map[ClipId.HEAVY_STEP] = SynthCanvas(sr, 0.36f).apply {
+        addDualPhaseStep(70f, 21f, gritHz = 1180f, toeHz = 1520f, metalRingHz = 210f, gain = 0.88f)
+        addNoise(0f, 0.09f, 0.03f, 0.22f, 0.002f, 0.006f, 1450f, 680f, 2.5f)
+      }.buf
+
+      // Organic Glottal-Tract Monster Roars (zero buzzy raw sawtooth)
+      map[ClipId.ROAR_YANKI] = SynthCanvas(sr, 0.74f).apply {
+        addFormantRoar(0.70f, f0Start = 112f, f0End = 56f, formant1 = 380f, formant2 = 960f, gutturalHz = 29f, amp = 0.72f)
+        addTone(0f, 0.42f, OscType.SINE, 72f, 36f, 0.34f, 0.002f, 0.02f)
+      }.buf
+      map[ClipId.ROAR_GOLGE] = SynthCanvas(sr, 0.64f).apply {
+        addFormantRoar(0.60f, f0Start = 390f, f0End = 195f, formant1 = 1150f, formant2 = 2250f, gutturalHz = 46f, amp = 0.62f)
+      }.buf
+      map[ClipId.ROAR_SURUNGEN] = SynthCanvas(sr, 0.56f).apply {
+        addFormantRoar(0.52f, f0Start = 440f, f0End = 175f, formant1 = 1280f, formant2 = 2500f, gutturalHz = 56f, amp = 0.60f)
+        addNoise(0f, 0.36f, 0.04f, 0.30f, 0.002f, 0.015f, 3200f, 1800f, 1.8f)
+      }.buf
+      map[ClipId.ROAR_NOBETCI] = SynthCanvas(sr, 0.82f).apply {
+        addFormantRoar(0.76f, f0Start = 84f, f0End = 42f, formant1 = 310f, formant2 = 760f, gutturalHz = 22f, amp = 0.76f)
+        addTone(0f, 0.48f, OscType.SINE, 58f, 28f, 0.40f, 0.002f, 0.02f)
+      }.buf
+
+      // Skinwalker Uncanny Mimicry
       map[ClipId.SKINWALKER_MIMIC] = SynthCanvas(sr, 1.05f).apply {
-        val notes = floatArrayOf(290f, 240f, 315f, 210f)
-        notes.forEachIndexed { idx, f ->
-          addTone(idx * 0.24f, 0.22f, OscType.TRIANGLE, f, f * 0.78f, 0.48f, 0.002f, 0.035f, bandpassFreq = 1150f, bandpassQ = 1.9f)
-        }
+        addFormantRoar(0.28f, 260f, 220f, 650f, 1450f, 16f, 0.48f)
+        addNoise(0.32f, 0.18f, 0.03f, 0.22f, 0.002f, 0.02f, 1400f, 900f, 2.2f)
+        addTone(0.52f, 0.34f, OscType.SINE, 290f, 210f, 0.36f, 0.002f, 0.03f, bandpassFreq = 1100f, bandpassQ = 2.0f)
       }.buf
 
-      // Object bounces
-      map[ClipId.BOUNCE_PUDDLE] = SynthCanvas(sr, 0.18f).apply {
-        addNoise(0f, 0.15f, 0.04f, 0.42f, 0.002f, 0.008f, 1150f, 420f, 2.0f)
+      // Physical Object Bounces
+      map[ClipId.BOUNCE_PUDDLE] = SynthCanvas(sr, 0.20f).apply {
+        addNoise(0f, 0.16f, 0.04f, 0.42f, 0.002f, 0.008f, 1380f, 440f, 1.9f)
+        addTone(0.05f, 0.03f, OscType.SINE, 1680f, 2240f, 0.09f, 0.002f, 0.002f)
       }.buf
-      map[ClipId.BOUNCE_FLARE] = SynthCanvas(sr, 0.13f).apply {
-        addTone(0f, 0.095f, OscType.TRIANGLE, 540f, 297f, 0.32f, 0.002f, 0.004f)
-        addTone(0f, 0.095f, OscType.SINE, 920f, 506f, 0.26f, 0.002f, 0.004f)
+      map[ClipId.BOUNCE_FLARE] = SynthCanvas(sr, 0.16f).apply {
+        addTone(0f, 0.11f, OscType.SINE, 480f, 440f, 0.26f, 0.002f, 0.003f)
+        addTone(0f, 0.09f, OscType.SINE, 890f, 820f, 0.18f, 0.002f, 0.003f)
+        addNoise(0f, 0.04f, 0.05f, 0.32f, 0.002f, 0.002f, 2200f, 1400f, 2.0f)
       }.buf
-      map[ClipId.BOUNCE_BATTERY] = SynthCanvas(sr, 0.15f).apply {
-        addTone(0f, 0.075f, OscType.TRIANGLE, 1680f, 480f, 0.38f, 0.002f, 0.003f)
-        addTone(0.045f, 0.075f, OscType.TRIANGLE, 1180f, 440f, 0.34f, 0.002f, 0.003f)
+      map[ClipId.BOUNCE_BATTERY] = SynthCanvas(sr, 0.16f).apply {
+        addTone(0f, 0.08f, OscType.SINE, 1320f, 1260f, 0.28f, 0.002f, 0.002f)
+        addTone(0.045f, 0.08f, OscType.SINE, 980f, 920f, 0.24f, 0.002f, 0.002f)
+        addNoise(0f, 0.03f, 0.04f, 0.28f, 0.002f, 0.002f, 2600f, 1800f, 2.4f)
       }.buf
-      map[ClipId.BOUNCE_PILL] = SynthCanvas(sr, 0.16f).apply {
-        addTone(0f, 0.065f, OscType.SINE, 860f, 320f, 0.32f, 0.002f, 0.004f)
-        addNoise(0.02f, 0.026f, 0.03f, 0.24f, 0.002f, 0.003f, 2400f, 2200f, 4.0f)
-        addNoise(0.06f, 0.026f, 0.03f, 0.22f, 0.002f, 0.003f, 2750f, 2500f, 4.0f)
-        addNoise(0.10f, 0.026f, 0.03f, 0.18f, 0.002f, 0.003f, 3100f, 2800f, 4.0f)
+      map[ClipId.BOUNCE_PILL] = SynthCanvas(sr, 0.18f).apply {
+        addTone(0f, 0.06f, OscType.SINE, 680f, 340f, 0.24f, 0.002f, 0.003f)
+        addNoise(0.02f, 0.024f, 0.03f, 0.22f, 0.002f, 0.002f, 2600f, 2200f, 3.8f)
+        addNoise(0.06f, 0.024f, 0.03f, 0.20f, 0.002f, 0.002f, 2900f, 2500f, 3.8f)
+        addNoise(0.10f, 0.024f, 0.03f, 0.16f, 0.002f, 0.002f, 3200f, 2800f, 3.8f)
       }.buf
-      map[ClipId.BOUNCE_TASER] = SynthCanvas(sr, 0.11f).apply {
-        addTone(0f, 0.06f, OscType.SQUARE, 1850f, 220f, 0.26f, 0.002f, 0.003f)
-        addTone(0.02f, 0.06f, OscType.TRIANGLE, 680f, 190f, 0.28f, 0.002f, 0.003f)
-      }.buf
-
-      // Heartbeat (lub-dub)
-      map[ClipId.HEARTBEAT] = SynthCanvas(sr, 0.32f).apply {
-        addTone(0f, 0.13f, OscType.SINE, 62f, 25f, 0.78f, 0.002f, 0.008f)
-        addTone(0.14f, 0.13f, OscType.SINE, 52f, 25f, 0.62f, 0.002f, 0.008f)
+      map[ClipId.BOUNCE_TASER] = SynthCanvas(sr, 0.13f).apply {
+        addNoise(0f, 0.035f, 0.06f, 0.34f, 0.002f, 0.002f, 2800f, 1400f, 2.2f)
+        addTone(0.01f, 0.07f, OscType.SINE, 640f, 210f, 0.26f, 0.002f, 0.003f)
       }.buf
 
-      // Breathing & physiology
-      map[ClipId.BREATH_LIGHT] = SynthCanvas(sr, 0.66f).apply {
-        addNoise(0f, 0.22f, 0.005f, 0.22f, 0.002f, 0.055f, 920f, 662f, 1.9f)
-        addNoise(0.26f, 0.36f, 0.005f, 0.28f, 0.002f, 0.06f, 560f, 403f, 1.5f)
+      // Natural Physiological Heartbeat & Breathing
+      map[ClipId.HEARTBEAT] = SynthCanvas(sr, 0.34f).apply {
+        addTone(0f, 0.14f, OscType.SINE, 62f, 26f, 0.78f, 0.002f, 0.008f)
+        addNoise(0f, 0.05f, 0.04f, 0.24f, 0.002f, 0.005f, 110f, 80f, 1.2f)
+        addTone(0.14f, 0.14f, OscType.SINE, 52f, 24f, 0.62f, 0.002f, 0.008f)
       }.buf
-      map[ClipId.BREATH_HEAVY] = SynthCanvas(sr, 0.78f).apply {
-        addNoise(0f, 0.22f, 0.005f, 0.36f, 0.002f, 0.055f, 920f, 662f, 1.9f)
-        addNoise(0.26f, 0.36f, 0.005f, 0.48f, 0.002f, 0.06f, 560f, 403f, 1.5f)
-        addNoise(0.56f, 0.18f, 0.005f, 0.24f, 0.002f, 0.04f, 780f, 560f, 2.2f)
+      map[ClipId.BREATH_LIGHT] = SynthCanvas(sr, 0.68f).apply {
+        addNoise(0f, 0.24f, 0.004f, 0.20f, 0.002f, 0.065f, 860f, 620f, 1.8f)
+        addNoise(0.28f, 0.36f, 0.004f, 0.26f, 0.002f, 0.07f, 540f, 380f, 1.4f)
       }.buf
-      map[ClipId.RECOVERY_SIGH] = SynthCanvas(sr, 0.56f).apply {
-        addNoise(0f, 0.52f, 0.005f, 0.36f, 0.002f, 0.085f, 640f, 310f, 1.4f)
+      map[ClipId.BREATH_HEAVY] = SynthCanvas(sr, 0.80f).apply {
+        addNoise(0f, 0.24f, 0.005f, 0.34f, 0.002f, 0.055f, 940f, 650f, 1.8f)
+        addNoise(0.26f, 0.36f, 0.005f, 0.44f, 0.002f, 0.06f, 580f, 400f, 1.5f)
+        addNoise(0.56f, 0.20f, 0.005f, 0.24f, 0.002f, 0.04f, 760f, 520f, 2.0f)
+      }.buf
+      map[ClipId.RECOVERY_SIGH] = SynthCanvas(sr, 0.58f).apply {
+        addNoise(0f, 0.54f, 0.005f, 0.34f, 0.002f, 0.09f, 620f, 300f, 1.3f)
       }.buf
       map[ClipId.ADRENALINE_RING] = SynthCanvas(sr, 1.65f).apply {
-        addTone(0f, 1.60f, OscType.SINE, 3450f, 3120f, 0.28f, 0.001f, 0.07f, expFreq = false)
+        addTone(0f, 1.60f, OscType.SINE, 2650f, 2480f, 0.16f, 0.001f, 0.08f, expFreq = false)
       }.buf
 
-      // Ambient textures
-      map[ClipId.WATER_DRIP] = SynthCanvas(sr, 0.09f).apply {
-        addTone(0f, 0.065f, OscType.SINE, 1080f, 1780f, 0.24f, 0.002f, 0.004f)
+      // Ambient Foley Details
+      map[ClipId.WATER_DRIP] = SynthCanvas(sr, 0.14f).apply {
+        addNoise(0f, 0.015f, 0.04f, 0.18f, 0.002f, 0.001f, 2800f, 2200f, 1.6f)
+        addTone(0f, 0.068f, OscType.SINE, 1180f, 1980f, 0.26f, 0.002f, 0.003f)
       }.buf
-      map[ClipId.FLUORESCENT_BUZZ] = SynthCanvas(sr, 0.25f).apply {
-        addTone(0f, 0.24f, OscType.SAWTOOTH, 100f, 100f, 0.16f, 0.002f, 0.03f, expFreq = false)
+      map[ClipId.FLUORESCENT_BUZZ] = SynthCanvas(sr, 0.26f).apply {
+        addTone(0f, 0.25f, OscType.SINE, 100f, 100f, 0.12f, 0.002f, 0.025f, expFreq = false)
+        addTone(0f, 0.25f, OscType.SINE, 200f, 200f, 0.08f, 0.002f, 0.025f, expFreq = false)
+        addNoise(0f, 0.24f, 0.02f, 0.09f, 0.002f, 0.02f, 1800f, 1600f, 2.2f)
       }.buf
-      map[ClipId.AMBIENT_CREAK] = SynthCanvas(sr, 0.98f).apply {
-        addTone(0f, 0.92f, OscType.SAWTOOTH, 145f, 90f, 0.24f, 0.002f, 0.22f, expFreq = false, bandpassFreq = 380f, bandpassQ = 4.5f)
+      map[ClipId.AMBIENT_CREAK] = SynthCanvas(sr, 1.05f).apply {
+        addBowedString(0f, 0.98f, 142f, 94f, lpfHz = 420f, amp = 0.26f, attackSec = 0.24f)
+        addNoise(0.1f, 0.70f, 0.02f, 0.12f, 0.002f, 0.18f, 520f, 340f, 3.2f)
       }.buf
-      map[ClipId.LOW_BATTERY_SPARK] = SynthCanvas(sr, 0.07f).apply {
-        addNoise(0f, 0.055f, 0.04f, 0.32f, 0.002f, 0.004f, 2600f, 2600f, 1.4f, highpass = true)
+      map[ClipId.LOW_BATTERY_SPARK] = SynthCanvas(sr, 0.08f).apply {
+        addNoise(0f, 0.06f, 0.06f, 0.36f, 0.002f, 0.002f, 3200f, 1800f, 1.5f)
       }.buf
-      map[ClipId.ELECTRIC_SPARK] = SynthCanvas(sr, 0.11f).apply {
-        addNoise(0f, 0.09f, 0.04f, 0.34f, 0.002f, 0.006f, 3100f, 2800f, 2.0f)
+      map[ClipId.ELECTRIC_SPARK] = SynthCanvas(sr, 0.13f).apply {
+        addNoise(0f, 0.10f, 0.06f, 0.40f, 0.002f, 0.003f, 3600f, 2100f, 1.8f)
+        addTone(0f, 0.05f, OscType.SINE, 180f, 90f, 0.20f, 0.002f, 0.002f)
       }.buf
 
-      // UI / Actions / Interactions
-      map[ClipId.CLICK] = SynthCanvas(sr, 0.065f).apply {
-        addTone(0f, 0.055f, OscType.SQUARE, 680f, 680f, 0.32f, 0.002f, 0.003f, expFreq = false)
+      // Tactile Hardware UI, Lockers, Pneumatic Doors & Electronics
+      map[ClipId.CLICK] = SynthCanvas(sr, 0.045f).apply {
+        addNoise(0f, 0.022f, 0.08f, 0.34f, 0.002f, 0.001f, 2800f, 1400f, 2.2f)
+        addTone(0f, 0.028f, OscType.SINE, 520f, 190f, 0.26f, 0.002f, 0.002f)
       }.buf
-      map[ClipId.PICKUP_GOOD] = SynthCanvas(sr, 0.21f).apply {
-        addTone(0f, 0.18f, OscType.SINE, 520f, 960f, 0.45f, 0.002f, 0.006f)
+      map[ClipId.PICKUP_GOOD] = SynthCanvas(sr, 0.18f).apply {
+        addNoise(0f, 0.045f, 0.06f, 0.30f, 0.002f, 0.002f, 1900f, 1100f, 1.8f)
+        addTone(0f, 0.065f, OscType.SINE, 260f, 110f, 0.32f, 0.002f, 0.003f)
+        addTone(0.055f, 0.10f, OscType.SINE, 680f, 1020f, 0.22f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.PICKUP_BAD] = SynthCanvas(sr, 0.21f).apply {
-        addTone(0f, 0.18f, OscType.SINE, 220f, 140f, 0.45f, 0.002f, 0.006f)
+      map[ClipId.PICKUP_BAD] = SynthCanvas(sr, 0.20f).apply {
+        addTone(0f, 0.16f, OscType.SINE, 195f, 118f, 0.36f, 0.002f, 0.005f)
+        addNoise(0f, 0.08f, 0.04f, 0.20f, 0.002f, 0.004f, 920f, 520f, 2.0f)
       }.buf
-      map[ClipId.LOCKER_IN] = SynthCanvas(sr, 0.21f).apply {
-        addTone(0f, 0.18f, OscType.TRIANGLE, 195f, 70f, 0.55f, 0.002f, 0.006f)
+      map[ClipId.LOCKER_IN] = SynthCanvas(sr, 0.24f).apply {
+        addNoise(0f, 0.07f, 0.06f, 0.34f, 0.002f, 0.003f, 1200f, 520f, 1.8f)
+        addTone(0f, 0.19f, OscType.SINE, 175f, 58f, 0.56f, 0.002f, 0.005f)
+        addTone(0.08f, 0.12f, OscType.SINE, 320f, 285f, 0.22f, 0.002f, 0.003f)
       }.buf
-      map[ClipId.LOCKER_OUT] = SynthCanvas(sr, 0.21f).apply {
-        addTone(0f, 0.18f, OscType.TRIANGLE, 250f, 105f, 0.55f, 0.002f, 0.006f)
+      map[ClipId.LOCKER_OUT] = SynthCanvas(sr, 0.24f).apply {
+        addNoise(0f, 0.07f, 0.06f, 0.34f, 0.002f, 0.003f, 1450f, 680f, 1.8f)
+        addTone(0f, 0.19f, OscType.SINE, 215f, 82f, 0.54f, 0.002f, 0.005f)
+        addTone(0.03f, 0.13f, OscType.SINE, 390f, 345f, 0.22f, 0.002f, 0.003f)
       }.buf
-      map[ClipId.RADIO_LOG] = SynthCanvas(sr, 0.20f).apply {
-        addTone(0f, 0.055f, OscType.SINE, 880f, 880f, 0.36f, 0.002f, 0.004f)
-        addTone(0.06f, 0.055f, OscType.SINE, 1240f, 1240f, 0.36f, 0.002f, 0.004f)
-        addTone(0.12f, 0.055f, OscType.SINE, 960f, 960f, 0.36f, 0.002f, 0.004f)
+      map[ClipId.RADIO_LOG] = SynthCanvas(sr, 0.18f).apply {
+        addNoise(0f, 0.045f, 0.05f, 0.28f, 0.002f, 0.002f, 2200f, 1650f, 1.8f)
+        addTone(0.01f, 0.055f, OscType.SINE, 940f, 940f, 0.22f, 0.002f, 0.003f)
+        addTone(0.08f, 0.065f, OscType.SINE, 1280f, 1280f, 0.20f, 0.002f, 0.003f)
       }.buf
-      map[ClipId.POWER_UP] = SynthCanvas(sr, 0.75f).apply {
-        addTone(0f, 0.68f, OscType.SAWTOOTH, 75f, 260f, 0.42f, 0.002f, 0.02f)
+      map[ClipId.POWER_UP] = SynthCanvas(sr, 0.80f).apply {
+        addBowedString(0f, 0.74f, 68f, 195f, lpfHz = 620f, amp = 0.42f, attackSec = 0.12f)
+        addNoise(0f, 0.45f, 0.04f, 0.28f, 0.002f, 0.08f, 480f, 1400f, 1.4f)
       }.buf
-      map[ClipId.SIREN_BLIP] = SynthCanvas(sr, 0.80f).apply {
-        addTone(0f, 0.35f, OscType.SAWTOOTH, 520f, 780f, 0.24f, 0.22f, 0.02f, expFreq = false)
-        addTone(0.35f, 0.42f, OscType.SAWTOOTH, 780f, 480f, 0.22f, 0.002f, 0.005f, expFreq = false)
+      map[ClipId.SIREN_BLIP] = SynthCanvas(sr, 0.82f).apply {
+        addBowedString(0f, 0.78f, 480f, 340f, lpfHz = 1150f, amp = 0.26f, attackSec = 0.04f)
       }.buf
-      map[ClipId.DAMAGE_HIT] = SynthCanvas(sr, 0.34f).apply {
-        addTone(0f, 0.28f, OscType.SAWTOOTH, 105f, 42f, 0.42f, 0.002f, 0.006f)
-        addTone(0f, 0.28f, OscType.SAWTOOTH, 162f, 42f, 0.38f, 0.002f, 0.006f)
-        addTone(0f, 0.28f, OscType.SAWTOOTH, 235f, 42f, 0.34f, 0.002f, 0.006f)
+      map[ClipId.DAMAGE_HIT] = SynthCanvas(sr, 0.36f).apply {
+        addTone(0f, 0.26f, OscType.SINE, 118f, 26f, 0.78f, 0.002f, 0.004f)
+        addNoise(0f, 0.14f, 0.08f, 0.62f, 0.002f, 0.004f, 1600f, 480f, 1.2f)
+        addTone(0.02f, 0.16f, OscType.SINE, 260f, 88f, 0.34f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.DOOR_OPEN] = SynthCanvas(sr, 0.38f).apply {
-        addTone(0f, 0.34f, OscType.TRIANGLE, 95f, 58f, 0.52f, 0.002f, 0.01f)
-        addNoise(0f, 0.24f, 0.03f, 0.28f, 0.002f, 0.015f, 920f, 650f, 1.6f)
+
+      // Heavy Pneumatic Bi-Parting Blast Doors
+      map[ClipId.DOOR_OPEN] = SynthCanvas(sr, 0.44f).apply {
+        addTone(0f, 0.08f, OscType.SINE, 180f, 75f, 0.46f, 0.002f, 0.003f)
+        addNoise(0.01f, 0.26f, 0.04f, 0.36f, 0.002f, 0.012f, 2400f, 920f, 1.3f)
+        addTone(0.06f, 0.32f, OscType.SINE, 72f, 108f, 0.34f, 0.002f, 0.04f)
       }.buf
-      map[ClipId.DOOR_CLOSE] = SynthCanvas(sr, 0.38f).apply {
-        addTone(0f, 0.34f, OscType.TRIANGLE, 145f, 42f, 0.56f, 0.002f, 0.008f)
-        addNoise(0f, 0.24f, 0.03f, 0.28f, 0.002f, 0.015f, 620f, 420f, 1.6f)
+      map[ClipId.DOOR_CLOSE] = SynthCanvas(sr, 0.42f).apply {
+        addNoise(0f, 0.22f, 0.04f, 0.34f, 0.002f, 0.010f, 1400f, 520f, 1.4f)
+        addTone(0.24f, 0.16f, OscType.SINE, 130f, 28f, 0.68f, 0.002f, 0.004f)
+        addNoise(0.24f, 0.06f, 0.06f, 0.40f, 0.002f, 0.002f, 1800f, 800f, 1.8f)
       }.buf
-      map[ClipId.DOOR_DENIED] = SynthCanvas(sr, 0.20f).apply {
-        addTone(0f, 0.075f, OscType.SAWTOOTH, 155f, 155f, 0.36f, 0.002f, 0.004f)
-        addTone(0.08f, 0.075f, OscType.SAWTOOTH, 115f, 115f, 0.36f, 0.002f, 0.004f)
+      map[ClipId.DOOR_DENIED] = SynthCanvas(sr, 0.22f).apply {
+        addNoise(0f, 0.04f, 0.05f, 0.26f, 0.002f, 0.002f, 1800f, 900f, 2.0f)
+        addTone(0f, 0.08f, OscType.SINE, 175f, 165f, 0.32f, 0.002f, 0.004f)
+        addTone(0.09f, 0.09f, OscType.SINE, 130f, 120f, 0.32f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.DOOR_REACH] = SynthCanvas(sr, 0.11f).apply {
-        addTone(0f, 0.04f, OscType.TRIANGLE, 720f, 396f, 0.34f, 0.002f, 0.003f)
-        addTone(0.045f, 0.04f, OscType.TRIANGLE, 440f, 242f, 0.34f, 0.002f, 0.003f)
+      map[ClipId.DOOR_REACH] = SynthCanvas(sr, 0.12f).apply {
+        addNoise(0f, 0.04f, 0.05f, 0.28f, 0.002f, 0.002f, 1600f, 880f, 2.0f)
+        addTone(0f, 0.06f, OscType.SINE, 340f, 180f, 0.28f, 0.002f, 0.003f)
       }.buf
-      map[ClipId.KEYCARD_OK] = SynthCanvas(sr, 0.25f).apply {
-        addTone(0f, 0.07f, OscType.SINE, 760f, 760f, 0.38f, 0.002f, 0.004f)
-        addTone(0.075f, 0.07f, OscType.SINE, 1140f, 1140f, 0.38f, 0.002f, 0.004f)
-        addTone(0.15f, 0.07f, OscType.SINE, 1520f, 1520f, 0.38f, 0.002f, 0.004f)
+      map[ClipId.KEYCARD_OK] = SynthCanvas(sr, 0.26f).apply {
+        addNoise(0f, 0.025f, 0.04f, 0.20f, 0.002f, 0.002f, 2600f, 1800f, 2.0f)
+        addTone(0.02f, 0.07f, OscType.SINE, 784f, 784f, 0.28f, 0.002f, 0.004f)
+        addTone(0.09f, 0.09f, OscType.SINE, 1174.66f, 1174.66f, 0.28f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.KEYCARD_FAIL] = SynthCanvas(sr, 0.18f).apply {
-        addTone(0f, 0.07f, OscType.SQUARE, 220f, 220f, 0.32f, 0.002f, 0.004f)
-        addTone(0.075f, 0.07f, OscType.SQUARE, 165f, 165f, 0.32f, 0.002f, 0.004f)
+      map[ClipId.KEYCARD_FAIL] = SynthCanvas(sr, 0.20f).apply {
+        addTone(0f, 0.075f, OscType.SINE, 185f, 178f, 0.30f, 0.002f, 0.004f)
+        addTone(0.085f, 0.085f, OscType.SINE, 145f, 138f, 0.30f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.FLARE_IGNITE] = SynthCanvas(sr, 0.60f).apply {
-        addNoise(0f, 0.56f, 0.02f, 0.55f, 0.002f, 0.055f, 2400f, 1100f, 1.1f)
-        addTone(0f, 0.14f, OscType.TRIANGLE, 340f, 95f, 0.45f, 0.002f, 0.005f)
+      map[ClipId.FLARE_IGNITE] = SynthCanvas(sr, 0.62f).apply {
+        addNoise(0f, 0.04f, 0.08f, 0.45f, 0.002f, 0.002f, 3400f, 1600f, 1.5f)
+        addNoise(0.02f, 0.56f, 0.03f, 0.54f, 0.002f, 0.045f, 2600f, 1150f, 1.1f)
+        addTone(0f, 0.14f, OscType.SINE, 260f, 72f, 0.42f, 0.002f, 0.004f)
       }.buf
-      map[ClipId.TASER_ZAP] = SynthCanvas(sr, 0.32f).apply {
-        addTone(0f, 0.28f, OscType.SAWTOOTH, 420f, 650f, 0.30f, 0.002f, 0.006f, expFreq = false)
-        addTone(0f, 0.28f, OscType.SAWTOOTH, 860f, 585f, 0.28f, 0.002f, 0.006f, expFreq = false)
-        addTone(0f, 0.28f, OscType.SAWTOOTH, 1280f, 1980f, 0.24f, 0.002f, 0.006f, expFreq = false)
-        addNoise(0f, 0.25f, 0.04f, 0.44f, 0.002f, 0.01f, 1800f, 1800f, 1.4f, highpass = true)
+      map[ClipId.TASER_ZAP] = SynthCanvas(sr, 0.34f).apply {
+        var tt = 0f
+        while (tt < 0.28f) {
+          addNoise(tt, 0.024f, 0.08f, 0.48f, 0.002f, 0.001f, 3800f, 1900f, 1.6f)
+          addTone(tt, 0.022f, OscType.SINE, 135f, 85f, 0.28f, 0.002f, 0.001f)
+          tt += 0.026f
+        }
       }.buf
-      map[ClipId.BONE_CRUNCH] = SynthCanvas(sr, 0.28f).apply {
-        addTone(0f, 0.24f, OscType.TRIANGLE, 140f, 28f, 0.68f, 0.002f, 0.006f)
-        addNoise(0f, 0.12f, 0.08f, 0.62f, 0.002f, 0.005f, 1850f, 1400f, 1.9f)
-        addNoise(0.09f, 0.12f, 0.08f, 0.58f, 0.002f, 0.005f, 1320f, 980f, 1.9f)
+      map[ClipId.BONE_CRUNCH] = SynthCanvas(sr, 0.30f).apply {
+        addTone(0f, 0.24f, OscType.SINE, 132f, 26f, 0.72f, 0.002f, 0.005f)
+        addNoise(0f, 0.11f, 0.09f, 0.66f, 0.002f, 0.004f, 2100f, 1250f, 1.7f)
+        addNoise(0.085f, 0.11f, 0.09f, 0.60f, 0.002f, 0.004f, 1520f, 920f, 1.8f)
       }.buf
-      map[ClipId.CINEMATIC_BOOM] = SynthCanvas(sr, 1.05f).apply {
-        addTone(0f, 0.96f, OscType.SINE, 98f, 24f, 0.80f, 0.002f, 0.045f)
+      map[ClipId.CINEMATIC_BOOM] = SynthCanvas(sr, 1.25f).apply {
+        addTone(0f, 1.15f, OscType.SINE, 106f, 22f, 0.84f, 0.002f, 0.012f)
+        addNoise(0f, 0.28f, 0.08f, 0.50f, 0.002f, 0.006f, 520f, 140f, 0.9f)
       }.buf
-      map[ClipId.FUSE_SNAP] = SynthCanvas(sr, 0.68f).apply {
-        addTone(0f, 0.14f, OscType.TRIANGLE, 280f, 52f, 0.62f, 0.002f, 0.005f)
-        addTone(0.06f, 0.55f, OscType.SAWTOOTH, 60f, 120f, 0.34f, 0.002f, 0.12f, expFreq = false)
+      map[ClipId.FUSE_SNAP] = SynthCanvas(sr, 0.72f).apply {
+        addNoise(0f, 0.05f, 0.08f, 0.48f, 0.002f, 0.002f, 2600f, 1200f, 1.8f)
+        addTone(0f, 0.15f, OscType.SINE, 240f, 44f, 0.62f, 0.002f, 0.004f)
+        addBowedString(0.06f, 0.58f, 58f, 118f, lpfHz = 360f, amp = 0.34f, attackSec = 0.10f)
       }.buf
+
+      // Realistic Helicopter Turbine + 4-Blade Asymmetric Rotor Wash (Escape Finale)
       map[ClipId.ESCAPE_HELI] = SynthCanvas(sr, 5.5f).apply {
-        addTone(0f, 5.3f, OscType.SAWTOOTH, 155f, 410f, 0.14f, 0.25f, 1.4f, expFreq = false, bandpassFreq = 320f, bandpassQ = 0.8f)
+        addBowedString(0f, 5.3f, 155f, 390f, lpfHz = 820f, amp = 0.22f, attackSec = 1.2f)
         var rt = 0f
         while (rt < 5.35f) {
           val k = (rt / 5.35f).coerceIn(0f, 1f)
-          val g = if (k < 0.72f) 0.24f + k * 0.16f else 0.36f * (1f - (k - 0.72f) / 0.28f)
-          addTone(rt, 0.055f, OscType.TRIANGLE, 68f - k * 12f, 32f, g, 0.002f, 0.032f)
-          addNoise(rt, 0.045f, 0.06f, g * 0.72f, 0.002f, 0.028f, 460f - k * 140f, 460f - k * 140f, 1.0f)
-          rt += 0.068f
+          val g = if (k < 0.74f) 0.28f + k * 0.20f else 0.42f * (1f - (k - 0.74f) / 0.26f)
+          addTone(rt, 0.054f, OscType.SINE, 62f - k * 10f, 26f, g * 1.1f, 0.002f, 0.004f)
+          addNoise(rt, 0.048f, 0.05f, g * 0.82f, 0.002f, 0.004f, 460f - k * 130f, 220f, 0.95f)
+          rt += 0.062f
         }
-        for (f in floatArrayOf(220f, 277.18f, 329.63f)) {
-          addTone(0.45f, 4.6f, OscType.TRIANGLE, f, f, 0.16f, 0.25f, 1.8f, expFreq = false)
-        }
+        addBowedString(0.5f, 4.6f, 110.0f, 110.0f, lpfHz = 480f, amp = 0.22f, attackSec = 1.4f)
+        addBowedString(0.6f, 4.5f, 164.81f, 164.81f, lpfHz = 620f, amp = 0.18f, attackSec = 1.5f)
       }.buf
 
-      // Arrival Diorama Sequence SFX
+      // Elevator Arrival Diorama SFX
       map[ClipId.ARRIVAL_APPROACH] = SynthCanvas(sr, 2.05f).apply {
-        addTone(0f, 1.95f, OscType.SAWTOOTH, 62f, 84f, 0.36f, 0.002f, 0.35f, expFreq = false, bandpassFreq = 160f, bandpassQ = 0.8f)
+        addBowedString(0f, 1.95f, 58f, 84f, lpfHz = 280f, amp = 0.42f, attackSec = 0.35f)
+        addNoise(0f, 1.90f, 0.04f, 0.24f, 0.004f, 0.25f, 280f, 420f, 0.8f)
         for (i in 0 until 8) {
-          addTone(i * 0.24f, 0.13f, OscType.SINE, 78f, 32f, 0.30f, 0.002f, 0.008f)
+          addTone(i * 0.24f, 0.12f, OscType.SINE, 78f, 30f, 0.28f, 0.002f, 0.006f)
         }
       }.buf
-      map[ClipId.ARRIVAL_BREACH] = SynthCanvas(sr, 0.90f).apply {
-        addNoise(0f, 0.22f, 0.08f, 0.70f, 0.002f, 0.006f, 2800f, 1900f, 1.4f)
-        addTone(0.12f, 0.28f, OscType.SAWTOOTH, 640f, 460f, 0.32f, 0.002f, 0.01f, expFreq = false)
-        addTone(0.44f, 0.28f, OscType.SAWTOOTH, 440f, 316f, 0.32f, 0.002f, 0.01f, expFreq = false)
+      map[ClipId.ARRIVAL_BREACH] = SynthCanvas(sr, 0.92f).apply {
+        addNoise(0f, 0.05f, 0.1f, 0.72f, 0.002f, 0.001f, 3400f, 1200f, 1.1f)
+        addNoise(0.03f, 0.24f, 0.08f, 0.52f, 0.002f, 0.004f, 1800f, 700f, 1.4f)
+        addTone(0.02f, 0.32f, OscType.SINE, 320f, 290f, 0.34f, 0.002f, 0.004f)
+        addTone(0.28f, 0.45f, OscType.SINE, 240f, 195f, 0.28f, 0.002f, 0.01f)
       }.buf
-      map[ClipId.ARRIVAL_CRASH] = SynthCanvas(sr, 0.96f).apply {
-        addTone(0f, 0.88f, OscType.SINE, 115f, 22f, 0.85f, 0.002f, 0.008f)
-        addNoise(0.02f, 0.46f, 0.08f, 0.68f, 0.002f, 0.012f, 1850f, 1850f, 1.4f, highpass = true)
-      }.buf
-
-      // Companion Weapons & Sacrifice
-      map[ClipId.SHOT_CARBINE] = SynthCanvas(sr, 0.16f).apply {
-        addTone(0f, 0.12f, OscType.TRIANGLE, 210f, 42f, 0.58f, 0.002f, 0.004f)
-        addNoise(0f, 0.10f, 0.08f, 0.58f, 0.002f, 0.004f, 2400f, 680f, 1.1f)
-      }.buf
-      map[ClipId.SHOT_EMP] = SynthCanvas(sr, 0.22f).apply {
-        addTone(0f, 0.18f, OscType.SAWTOOTH, 980f, 333f, 0.38f, 0.002f, 0.006f)
-        addTone(0f, 0.18f, OscType.SINE, 320f, 108f, 0.42f, 0.002f, 0.006f)
-      }.buf
-      map[ClipId.SHOT_FLARE] = SynthCanvas(sr, 0.28f).apply {
-        addTone(0f, 0.13f, OscType.SINE, 360f, 75f, 0.52f, 0.002f, 0.005f)
-        addNoise(0.02f, 0.22f, 0.04f, 0.34f, 0.002f, 0.01f, 1900f, 1400f, 1.5f)
-      }.buf
-      map[ClipId.SACRIFICE_BLAST] = SynthCanvas(sr, 1.56f).apply {
-        addTone(0f, 0.58f, OscType.SAWTOOTH, 180f, 1420f, 0.40f, 0.002f, 0.48f)
-        addTone(0.54f, 0.92f, OscType.SINE, 130f, 24f, 0.88f, 0.002f, 0.015f)
-        addNoise(0.54f, 0.48f, 0.10f, 0.62f, 0.002f, 0.015f, 1600f, 420f, 1.2f)
+      map[ClipId.ARRIVAL_CRASH] = SynthCanvas(sr, 1.05f).apply {
+        addTone(0f, 0.95f, OscType.SINE, 118f, 22f, 0.88f, 0.002f, 0.006f)
+        addNoise(0f, 0.55f, 0.10f, 0.70f, 0.002f, 0.006f, 1400f, 260f, 0.9f)
+        addTone(0.01f, 0.38f, OscType.SINE, 235f, 215f, 0.28f, 0.002f, 0.003f)
       }.buf
 
-      // Jumpscare
-      map[ClipId.JUMPSCARE] = SynthCanvas(sr, 0.64f).apply {
-        for (f in floatArrayOf(130f, 187f, 265f, 410f, 620f)) {
-          addTone(0f, 0.58f, OscType.SAWTOOTH, f, f * 1.45f, 0.26f, 0.002f, 0.012f, expFreq = false)
-        }
+      // Realistic Firearm Acoustics (Cracking Propellant + Chamber + Corridor Slapback)
+      map[ClipId.SHOT_CARBINE] = SynthCanvas(sr, 0.28f).apply {
+        addNoise(0f, 0.022f, 0.1f, 0.92f, 0.002f, 0.001f, 3400f, 1100f, 0.9f)
+        addTone(0f, 0.10f, OscType.SINE, 235f, 42f, 0.68f, 0.002f, 0.002f)
+        addNoise(0f, 0.08f, 0.08f, 0.66f, 0.002f, 0.002f, 920f, 320f, 1.0f)
+        addNoise(0.024f, 0.028f, 0.04f, 0.24f, 0.002f, 0.001f, 3900f, 3200f, 4.0f)
+        addNoise(0.04f, 0.22f, 0.04f, 0.34f, 0.002f, 0.012f, 540f, 190f, 0.9f)
+      }.buf
+      map[ClipId.SHOT_EMP] = SynthCanvas(sr, 0.26f).apply {
+        addNoise(0f, 0.04f, 0.08f, 0.52f, 0.002f, 0.002f, 3200f, 1200f, 1.5f)
+        addTone(0f, 0.20f, OscType.SINE, 720f, 220f, 0.42f, 0.002f, 0.004f)
+        addTone(0f, 0.20f, OscType.SINE, 280f, 88f, 0.46f, 0.002f, 0.004f)
+      }.buf
+      map[ClipId.SHOT_FLARE] = SynthCanvas(sr, 0.30f).apply {
+        addTone(0f, 0.13f, OscType.SINE, 320f, 68f, 0.54f, 0.002f, 0.004f)
+        addNoise(0.015f, 0.24f, 0.05f, 0.38f, 0.002f, 0.008f, 2200f, 1250f, 1.3f)
+      }.buf
+      map[ClipId.SACRIFICE_BLAST] = SynthCanvas(sr, 1.65f).apply {
+        addBowedString(0f, 0.58f, 180f, 720f, lpfHz = 1400f, amp = 0.40f, attackSec = 0.45f)
+        addTone(0.54f, 0.98f, OscType.SINE, 128f, 22f, 0.88f, 0.002f, 0.010f)
+        addNoise(0.54f, 0.58f, 0.10f, 0.68f, 0.002f, 0.010f, 1600f, 320f, 1.0f)
       }.buf
 
-      // Adaptive Horror Music & Drones
-      map[ClipId.MUSIC_KICK] = SynthCanvas(sr, 0.22f).apply {
-        addTone(0f, 0.19f, OscType.SINE, 96f, 24f, 0.70f, 0.002f, 0.005f)
+      // Visceral Jumpscare (sub chest drop + dissonant orchestral screech + organic roar)
+      map[ClipId.JUMPSCARE] = SynthCanvas(sr, 0.72f).apply {
+        addFormantRoar(0.66f, 165f, 72f, 580f, 1680f, 40f, 0.72f)
+        addTone(0f, 0.52f, OscType.SINE, 124f, 24f, 0.64f, 0.002f, 0.004f)
+        addBowedString(0.01f, 0.55f, 440f, 311f, lpfHz = 1600f, amp = 0.28f, attackSec = 0.02f)
       }.buf
-      map[ClipId.MUSIC_ARP] = SynthCanvas(sr, 0.24f).apply {
-        addTone(0f, 0.20f, OscType.SAWTOOTH, 146.83f, 138.59f, 0.28f, 0.002f, 0.015f, bandpassFreq = 360f, bandpassQ = 2.0f)
+
+      // Warm Acoustic Horror Score Cues
+      map[ClipId.MUSIC_KICK] = SynthCanvas(sr, 0.24f).apply {
+        addTone(0f, 0.20f, OscType.SINE, 94f, 24f, 0.72f, 0.002f, 0.004f)
+        addNoise(0f, 0.035f, 0.04f, 0.24f, 0.002f, 0.002f, 650f, 220f, 1.2f)
+      }.buf
+      map[ClipId.MUSIC_ARP] = SynthCanvas(sr, 0.26f).apply {
+        addBowedString(0f, 0.24f, 146.83f, 138.59f, lpfHz = 420f, amp = 0.34f, attackSec = 0.015f)
       }.buf
       map[ClipId.HORROR_DRONE_LOW] = SynthCanvas(sr, 2.40f).apply {
-        addTone(0f, 2.35f, OscType.SAWTOOTH, 36.71f, 35.8f, 0.34f, 0.004f, 0.65f, expFreq = false, bandpassFreq = 105f, bandpassQ = 0.9f)
-        addTone(0f, 2.35f, OscType.SAWTOOTH, 38.89f, 38.1f, 0.32f, 0.004f, 0.70f, expFreq = false, bandpassFreq = 115f, bandpassQ = 0.9f)
-        addTone(0f, 2.35f, OscType.TRIANGLE, 55.0f, 54.4f, 0.26f, 0.004f, 0.55f, expFreq = false, bandpassFreq = 140f, bandpassQ = 1.0f)
+        addBowedString(0f, 2.35f, 36.71f, 35.9f, lpfHz = 180f, amp = 0.42f, attackSec = 0.65f)
+        addBowedString(0f, 2.35f, 55.0f, 54.4f, lpfHz = 240f, amp = 0.28f, attackSec = 0.55f)
       }.buf
       map[ClipId.HORROR_BOW_DREAD] = SynthCanvas(sr, 1.90f).apply {
-        addTone(0f, 1.85f, OscType.SAWTOOTH, 146.83f, 144.2f, 0.26f, 0.003f, 0.45f, expFreq = false, bandpassFreq = 460f, bandpassQ = 2.2f)
-        addTone(0f, 1.85f, OscType.SAWTOOTH, 155.56f, 158.1f, 0.24f, 0.003f, 0.48f, expFreq = false, bandpassFreq = 510f, bandpassQ = 2.2f)
-        addTone(0.08f, 1.75f, OscType.SAWTOOTH, 207.65f, 204.0f, 0.18f, 0.003f, 0.50f, expFreq = false, bandpassFreq = 620f, bandpassQ = 2.4f)
+        addBowedString(0f, 1.85f, 146.83f, 144.2f, lpfHz = 560f, amp = 0.32f, attackSec = 0.45f)
+        addBowedString(0f, 1.85f, 155.56f, 158.1f, lpfHz = 620f, amp = 0.28f, attackSec = 0.48f)
       }.buf
       map[ClipId.HORROR_CHIME_EERIE] = SynthCanvas(sr, 1.60f).apply {
-        addTone(0f, 1.50f, OscType.SINE, 622.25f, 616f, 0.26f, 0.002f, 0.008f, expFreq = false)
-        addTone(0f, 1.35f, OscType.TRIANGLE, 880.0f, 872f, 0.14f, 0.002f, 0.008f, expFreq = false)
-        addTone(0.02f, 1.10f, OscType.SINE, 1193.0f, 1182f, 0.11f, 0.002f, 0.012f, expFreq = false)
+        addTone(0f, 1.45f, OscType.SINE, 622.25f, 616f, 0.22f, 0.002f, 0.010f, expFreq = false)
+        addTone(0f, 1.20f, OscType.SINE, 934.0f, 924f, 0.10f, 0.002f, 0.010f, expFreq = false)
       }.buf
-      map[ClipId.HORROR_TENSION_HIT] = SynthCanvas(sr, 0.85f).apply {
-        addTone(0f, 0.72f, OscType.SINE, 74f, 22f, 0.82f, 0.002f, 0.008f)
-        addTone(0f, 0.75f, OscType.SAWTOOTH, 392f, 415f, 0.24f, 0.002f, 0.012f, expFreq = false, bandpassFreq = 920f, bandpassQ = 2.6f)
-        addTone(0f, 0.75f, OscType.SAWTOOTH, 415f, 386f, 0.22f, 0.002f, 0.012f, expFreq = false, bandpassFreq = 980f, bandpassQ = 2.6f)
-        addNoise(0f, 0.42f, 0.06f, 0.42f, 0.002f, 0.01f, 2100f, 780f, 1.5f)
+      map[ClipId.HORROR_TENSION_HIT] = SynthCanvas(sr, 0.90f).apply {
+        addTone(0f, 0.78f, OscType.SINE, 78f, 22f, 0.84f, 0.002f, 0.006f)
+        addBowedString(0f, 0.80f, 196f, 207f, lpfHz = 950f, amp = 0.30f, attackSec = 0.015f)
+        addNoise(0f, 0.40f, 0.06f, 0.40f, 0.002f, 0.008f, 1850f, 620f, 1.4f)
       }.buf
       map[ClipId.HORROR_CHASE_THUMP] = SynthCanvas(sr, 0.26f).apply {
-        addTone(0f, 0.24f, OscType.SINE, 96f, 23f, 0.84f, 0.002f, 0.004f)
-        addTone(0f, 0.14f, OscType.SAWTOOTH, 175f, 52f, 0.34f, 0.002f, 0.004f, bandpassFreq = 260f, bandpassQ = 1.4f)
-        addNoise(0f, 0.07f, 0.06f, 0.34f, 0.002f, 0.003f, 1650f, 900f, 1.6f)
+        addTone(0f, 0.24f, OscType.SINE, 96f, 23f, 0.86f, 0.002f, 0.004f)
+        addNoise(0f, 0.06f, 0.06f, 0.36f, 0.002f, 0.002f, 1450f, 620f, 1.4f)
       }.buf
-      map[ClipId.HORROR_SCREECH] = SynthCanvas(sr, 0.55f).apply {
-        addTone(0f, 0.52f, OscType.SAWTOOTH, 698f, 932f, 0.24f, 0.002f, 0.03f, bandpassFreq = 1350f, bandpassQ = 2.5f)
-        addTone(0f, 0.52f, OscType.SAWTOOTH, 740f, 1012f, 0.22f, 0.002f, 0.03f, bandpassFreq = 1480f, bandpassQ = 2.5f)
-        addNoise(0f, 0.40f, 0.04f, 0.22f, 0.002f, 0.02f, 2400f, 1800f, 2.0f)
+      map[ClipId.HORROR_SCREECH] = SynthCanvas(sr, 0.58f).apply {
+        addBowedString(0f, 0.54f, 520f, 740f, lpfHz = 1450f, amp = 0.30f, attackSec = 0.04f)
+        addBowedString(0f, 0.54f, 552f, 784f, lpfHz = 1520f, amp = 0.26f, attackSec = 0.04f)
       }.buf
 
-      // NPC Voice / Squelch / Dialogue Tick
-      map[ClipId.NPC_SQUELCH] = SynthCanvas(sr, 0.06f).apply {
-        addNoise(0f, 0.05f, 0.04f, 0.24f, 0.002f, 0.004f, 2100f, 1900f, 1.6f)
+      // Crisp Short Radio PTT Mic Click (clean & subtle so it never sounds robotic)
+      map[ClipId.NPC_SQUELCH] = SynthCanvas(sr, 0.032f).apply {
+        addNoise(0f, 0.024f, 0.06f, 0.26f, 0.002f, 0.002f, 2400f, 1400f, 2.2f)
+        addTone(0f, 0.018f, OscType.SINE, 480f, 260f, 0.16f, 0.002f, 0.001f)
       }.buf
       fun buildNpcVoice(basePitch: Float, formFreq: Float, injured: Boolean): FloatArray {
         val sylls = if (injured) floatArrayOf(1.0f, 0.9f, 0.84f, 0.92f) else floatArrayOf(1.0f, 1.14f, 0.96f, 1.08f, 0.91f)
@@ -1638,7 +1742,7 @@ class NativeAudioEngine {
           sylls.forEachIndexed { idx, mult ->
             val t0 = 0.03f + idx * stepT
             val f = basePitch * mult
-            addTone(t0, dur, OscType.SAWTOOTH, f, f * 0.92f, 0.30f, 0.002f, 0.016f, bandpassFreq = formFreq, bandpassQ = 2.4f)
+            addTone(t0, dur, OscType.SINE, f, f * 0.94f, 0.26f, 0.002f, 0.018f, bandpassFreq = formFreq, bandpassQ = 2.0f)
           }
         }.buf
       }
@@ -1647,7 +1751,7 @@ class NativeAudioEngine {
       map[ClipId.NPC_VOICE_SECURITY] = buildNpcVoice(108f, 620f, false)
       map[ClipId.NPC_VOICE_DEFAULT] = buildNpcVoice(165f, 680f, false)
       map[ClipId.DIALOGUE_TICK] = SynthCanvas(sr, 0.03f).apply {
-        addTone(0f, 0.022f, OscType.TRIANGLE, 520f, 520f, 0.24f, 0.002f, 0.003f, expFreq = false)
+        addNoise(0f, 0.018f, 0.04f, 0.20f, 0.002f, 0.002f, 1800f, 1200f, 2.4f)
       }.buf
 
       // Absurd Chaos Mode SFX
@@ -1662,8 +1766,7 @@ class NativeAudioEngine {
         addTone(0.28f, 0.15f, OscType.SINE, 620f, 1080f, 0.52f, 0.005f, 0.006f)
       }.buf
       map[ClipId.CHAOS_BOOGEYMAN] = SynthCanvas(sr, 0.38f).apply {
-        addTone(0f, 0.34f, OscType.SAWTOOTH, 190f, 640f, 0.46f, 0.003f, 0.015f)
-        addTone(0.05f, 0.28f, OscType.SQUARE, 310f, 140f, 0.25f, 0.003f, 0.015f)
+        addFormantRoar(0.36f, 190f, 440f, 820f, 1750f, 34f, 0.54f)
       }.buf
       map[ClipId.CHAOS_BRAINROT_CHIME] = SynthCanvas(sr, 0.46f).apply {
         addTone(0.00f, 0.14f, OscType.SINE, 523f, 523f, 0.42f, 0.01f, 0.005f, expFreq = false)
@@ -1671,13 +1774,11 @@ class NativeAudioEngine {
         addTone(0.24f, 0.20f, OscType.SINE, 784f, 1046f, 0.45f, 0.004f, 0.005f)
       }.buf
       map[ClipId.CHAOS_DOKTOR_BEEP] = SynthCanvas(sr, 0.34f).apply {
-        addTone(0.00f, 0.12f, OscType.SQUARE, 880f, 880f, 0.30f, 0.01f, 0.004f, expFreq = false)
-        addTone(0.16f, 0.14f, OscType.SQUARE, 1174f, 1174f, 0.32f, 0.005f, 0.004f, expFreq = false)
+        addTone(0.00f, 0.12f, OscType.SINE, 880f, 880f, 0.30f, 0.01f, 0.004f, expFreq = false)
+        addTone(0.16f, 0.14f, OscType.SINE, 1174f, 1174f, 0.32f, 0.005f, 0.004f, expFreq = false)
       }.buf
       map[ClipId.CHAOS_SCP096_SCREAM] = SynthCanvas(sr, 0.72f).apply {
-        addTone(0f, 0.68f, OscType.SAWTOOTH, 340f, 1280f, 0.48f, 0.005f, 0.02f)
-        addTone(0.04f, 0.64f, OscType.SAWTOOTH, 490f, 1520f, 0.34f, 0.005f, 0.02f)
-        addNoise(0f, 0.60f, 0.08f, 0.34f, 0.005f, 0.02f, 1800f, 2600f, 1.4f)
+        addFormantRoar(0.68f, 340f, 920f, 1150f, 2400f, 48f, 0.68f)
       }.buf
       map[ClipId.CHAOS_DIVA_CHORD] = SynthCanvas(sr, 0.52f).apply {
         for (f in floatArrayOf(440f, 554.37f, 659.25f, 880f)) {
@@ -1685,8 +1786,8 @@ class NativeAudioEngine {
         }
       }.buf
       map[ClipId.CHAOS_GAVEL_BANG] = SynthCanvas(sr, 0.32f).apply {
-        addTone(0.00f, 0.12f, OscType.TRIANGLE, 240f, 80f, 0.72f, 0.004f, 0.003f)
-        addTone(0.15f, 0.14f, OscType.TRIANGLE, 260f, 85f, 0.75f, 0.004f, 0.003f)
+        addTone(0.00f, 0.12f, OscType.SINE, 240f, 75f, 0.72f, 0.004f, 0.003f)
+        addTone(0.15f, 0.14f, OscType.SINE, 260f, 80f, 0.75f, 0.004f, 0.003f)
       }.buf
       map[ClipId.CHAOS_QUIZ_BELL] = SynthCanvas(sr, 0.38f).apply {
         addTone(0.00f, 0.16f, OscType.SINE, 660f, 660f, 0.45f, 0.005f, 0.004f, expFreq = false)

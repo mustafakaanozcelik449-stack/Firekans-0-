@@ -188,7 +188,7 @@ class StationWorldRenderer(
     lowMemoryMode = lowMem
     worldTexSize = GlTexture.resolveWorldTexSize(settings.preset, memoryTier)
     entityTexSize = GlTexture.resolveEntityTexSize(settings.preset, memoryTier)
-    val safeAniso = if (lowMem) 1 else settings.anisotropy.coerceIn(1, 4)
+    val safeAniso = if (lowMem) 1 else settings.anisotropy.coerceIn(1, 8)
 
     pack = try {
       ProceduralTextures.createBunkerPack(textures, lowMem, safeAniso, worldTexSize, assetManager)
@@ -678,9 +678,9 @@ class StationWorldRenderer(
         screenW = screenW,
         screenH = screenH,
         timeSec = timeSec,
-        bloomStrength = if (wantsPostFx && settings.bloomEnabled) 0.36f else 0f,
-        chromaticAmount = if (wantsPostFx && settings.sharpenAndChromaticEnabled) 0.0034f else 0f,
-        grainAmount = if (wantsPostFx && settings.filmGrainEnabled) 0.036f else 0f,
+        bloomStrength = if (wantsPostFx && settings.bloomEnabled) 0.42f else 0f,
+        chromaticAmount = if (wantsPostFx && settings.sharpenAndChromaticEnabled) 0.0028f else 0f,
+        grainAmount = if (wantsPostFx && settings.filmGrainEnabled) 0.030f else 0f,
         vignetteStrength = vig,
         damageFlash = cam.damageFlash,
       )
@@ -1065,31 +1065,43 @@ class StationWorldRenderer(
     drawMesh(batchedStaticMetalMesh)
     stack.pop()
 
-    // 4. Airlock Blast Gates (split down the middle and retract left & right)
+    // 4. Airlock Blast Gates (split down the middle and retract left & right with hydraulic lock pins)
     val airlockColor = if (state.serverActive) 0x2e6f32 else 0x4d1818
     val airlockEmissive = if (state.serverActive) 0x164a1a else 0x5c1010
     val airFrac = state.airlockProgress.coerceIn(0f, 1f)
     val airSlide = (airFrac * airFrac * (3f - 2f * airFrac)) * 2.72f
     val airMoving = airFrac in 0.01f..0.98f
+    val airLockPinRetract = (airFrac / 0.24f).coerceIn(0f, 1f)
+    val airShudder = if (airMoving) sin(timeSec * 56f) * 0.008f else 0f
     val airSeamCol = if (state.serverActive) 0x39ff88 else 0xff3b30
+    val airSeamInt = if (airMoving) 1.65f + 1.05f * sin(timeSec * 16f) else 1.25f
     for (ac in airlockCells) {
       if (!isVisibleFrom(cam, ac.x, ac.z, 1200f, cullByWalls = true)) continue
       val sideSign = if (ac.x < 0f) -1f else 1f
       stack.push()
-      stack.translate(ac.x + sideSign * airSlide, StationMap.WALL_HEIGHT * 0.5f, ac.z)
+      stack.translate(ac.x + sideSign * airSlide, StationMap.WALL_HEIGHT * 0.5f + airShudder, ac.z)
       setMaterial(
         baseColorHex = airlockColor,
         emissiveHex = airlockEmissive,
-        emissiveIntensity = if (airMoving) 0.95f else 0.65f,
+        emissiveIntensity = if (airMoving) 0.95f + 0.25f * sin(timeSec * 12f) else 0.65f,
         metallic = 0.85f,
         roughness = 0.28f,
       )
       drawMesh(airlockDoorMesh)
+      // Mechanical center-seam locking deadbolt clamps retracting outward at start of opening
+      setMaterial(baseColorHex = 0x37474f, metallic = 0.92f, roughness = 0.22f)
+      for (boltY in floatArrayOf(-1.45f, 1.45f)) {
+        stack.push()
+        stack.translate(-sideSign * (StationMap.CELL_SIZE * 0.5f - 0.06f - airLockPinRetract * 0.24f), boltY, 0f)
+        stack.scale(2.4f, 2.2f, 4.4f)
+        drawMesh(readerLedMesh)
+        stack.pop()
+      }
       // Glowing vertical split-seam bar along the center parting edge of each blast slab
       setMaterial(
         baseColorHex = airSeamCol,
         emissiveHex = airSeamCol,
-        emissiveIntensity = if (airMoving) 2.2f else 1.25f,
+        emissiveIntensity = airSeamInt,
         unlit = true,
       )
       stack.push()
@@ -1113,14 +1125,20 @@ class StationWorldRenderer(
 
       stack.push()
       stack.translate(0f, -0.44f, 0f)
-      if (cfg.flicker) stack.rotateZ(if (idx % 2 == 0) 0.068f else -0.058f)
+      if (cfg.flicker) {
+        val sway = sin(timeSec * 1.4f + cfg.phase) * 0.012f
+        stack.rotateZ((if (idx % 2 == 0) 0.068f else -0.058f) + sway)
+      }
 
       var tubeGlow = 1.15f
-      if (cfg.flicker && sin(timeSec * 14f + cfg.phase) > 0.48f) tubeGlow = 0.14f
+      if (cfg.flicker) {
+        val wave = 0.5f + 0.5f * sin(timeSec * 16.5f + cfg.phase) * sin(timeSec * 6.8f + cfg.phase * 1.3f)
+        tubeGlow = if (wave > 0.72f) 0.14f + 0.22f * wave else 0.78f + 0.44f * wave
+      }
       setMaterial(baseColorHex = 0xeff5f2, emissiveHex = cfg.colorHex, emissiveIntensity = tubeGlow, unlit = true)
       stack.push(); stack.translate(0f, -0.035f, 0.09f); stack.rotateZ(GlMath.HALF_PI); drawMesh(tubeMesh); stack.pop()
 
-      setMaterial(baseColorHex = 0x2d353b, emissiveHex = cfg.colorHex, emissiveIntensity = if (cfg.flicker) 0.16f else tubeGlow * 0.85f, unlit = !cfg.flicker)
+      setMaterial(baseColorHex = 0x2d353b, emissiveHex = cfg.colorHex, emissiveIntensity = if (cfg.flicker) 0.18f else tubeGlow * 0.85f, unlit = !cfg.flicker)
       stack.push(); stack.translate(0f, -0.035f, -0.09f); stack.rotateZ(GlMath.HALF_PI); drawMesh(tubeMesh); stack.pop()
 
       stack.pop()
@@ -1134,7 +1152,12 @@ class StationWorldRenderer(
       stack.translate(bh.x, bh.y, bh.z)
       stack.rotateY(bh.rotY)
 
-      val glow = if (bh.flicker && sin(timeSec * 18f + bh.phase) > 0.55f) 0.18f else 1.25f
+      val glow = if (bh.flicker) {
+        val sputter = 0.5f + 0.5f * sin(timeSec * 18f + bh.phase) * cos(timeSec * 7.5f + bh.phase)
+        0.20f + 1.15f * sputter * sputter
+      } else {
+        1.15f + 0.15f * sin(timeSec * 2.4f + bh.phase)
+      }
       setMaterial(baseColorHex = 0xeeeeee, emissiveHex = bh.colorHex, emissiveIntensity = glow, unlit = true)
       stack.push(); stack.translate(0f, 0f, 0.05f); stack.scale(0.85f, 1.35f, 0.55f); drawMesh(bulkheadDomeMesh); stack.pop()
 
@@ -1148,7 +1171,8 @@ class StationWorldRenderer(
       setMaterial(baseColorHex = 0x1e262d, metallic = 0.86f, roughness = 0.28f)
       stack.push(); stack.translate(b.cx, StationMap.WALL_HEIGHT - 0.06f, b.cz); drawMesh(beaconHousingMesh); stack.pop()
 
-      val strobe = if (state.serverActive) 0.45f + 1.25f * (0.5f + 0.5f * sin(timeSec * 8f)) else 0.22f
+      val s = 0.5f + 0.5f * sin(timeSec * 7.8f)
+      val strobe = if (state.serverActive) 0.35f + 1.55f * (s * s) else 0.22f
       setMaterial(baseColorHex = 0x3b0808, emissiveHex = 0xff1e1e, emissiveIntensity = strobe, unlit = state.serverActive)
       stack.push(); stack.translate(b.cx, StationMap.WALL_HEIGHT - 0.16f, b.cz); drawMesh(beaconDomeMesh); stack.pop()
     }
@@ -1168,7 +1192,8 @@ class StationWorldRenderer(
     // 8. Room Dynamic / Detail Props (CRTs, Beds, Autopsy, Bio Specimen, Rack LEDs, Terminal, Generator Turbine, Fuse Slots)
     setCullFace(true)
     if (isVisibleFrom(cam, state.secDeskPos.x, state.secDeskPos.z, 750f, cullByWalls = true)) {
-      setMaterial(baseColorHex = 0x121a1e, emissiveHex = 0x19994a, emissiveIntensity = 0.72f)
+      val crtGlow = 0.66f + 0.16f * sin(timeSec * 5.2f)
+      setMaterial(baseColorHex = 0x121a1e, emissiveHex = 0x19994a, emissiveIntensity = crtGlow, roughness = 0.18f, metallic = 0.35f)
       stack.push(); stack.translate(state.secDeskPos.x - 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
       stack.push(); stack.translate(state.secDeskPos.x + 0.38f, 1.1f, state.secDeskPos.z); drawMesh(crtMesh); stack.pop()
     }
@@ -1194,6 +1219,8 @@ class StationWorldRenderer(
       setMaterial(baseColorHex = 0x0b1d14, roughness = 0.65f)
       stack.push()
       stack.translate(state.bioTankPos.x - 0.65f, 1.5f + sin(timeSec * 1.4f) * 0.08f, state.bioTankPos.z)
+      stack.rotateY(sin(timeSec * 0.55f) * 0.45f)
+      stack.rotateZ(cos(timeSec * 0.85f) * 0.08f)
       drawMesh(specimenMesh)
       stack.pop()
     }
@@ -1201,7 +1228,12 @@ class StationWorldRenderer(
     state.serverRackPositions.forEachIndexed { idx, rp ->
       if (!isVisibleFrom(cam, rp.x, rp.z, 700f, cullByWalls = true)) return@forEachIndexed
       val ledHex = if (idx == 0 || state.serverActive) 0x2de074 else 0xc62828
-      setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 0.95f, unlit = true)
+      val blinkInt = if (state.serverActive) {
+        0.72f + 0.48f * abs(sin(timeSec * (7.5f + idx * 3.1f)))
+      } else {
+        0.55f + 0.45f * sin(timeSec * 2.8f + idx * 1.7f)
+      }
+      setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = blinkInt, unlit = true)
       stack.push(); stack.translate(rp.x, 1.95f, rp.z + 0.44f); drawMesh(rackLedMesh); stack.pop()
     }
 
@@ -1216,10 +1248,11 @@ class StationWorldRenderer(
     }
 
     if (isVisibleFrom(cam, state.genTurbinePos.x, state.genTurbinePos.z, 850f, cullByWalls = true)) {
-      val spinAngle = timeSec * (0.4f + state.fusesInstalled * 1.6f)
+      val spinAngle = timeSec * (0.4f + state.fusesInstalled * 1.85f)
+      val vibY = if (state.fusesInstalled > 0) sin(timeSec * 44f) * (0.002f * state.fusesInstalled) else 0f
       setMaterial(baseColorHex = 0x4b5963, metallic = 0.85f, roughness = 0.26f)
       stack.push()
-      stack.translate(state.genTurbinePos.x, 1.05f, state.genTurbinePos.z)
+      stack.translate(state.genTurbinePos.x, 1.05f + vibY, state.genTurbinePos.z)
       stack.rotateZ(GlMath.HALF_PI)
       stack.rotateY(spinAngle)
       drawMesh(turbineMesh)
@@ -1230,7 +1263,8 @@ class StationWorldRenderer(
       for (i in 0 until 3) {
         val installed = i < state.fusesInstalled
         val col = if (installed) 0x2de074 else 0xc62828
-        setMaterial(baseColorHex = 0x111111, emissiveHex = col, emissiveIntensity = 1.05f, unlit = true)
+        val fuseGlow = if (installed) 1.05f + 0.20f * sin(timeSec * 4.5f + i) else 0.65f + 0.45f * sin(timeSec * 6f + i)
+        setMaterial(baseColorHex = 0x111111, emissiveHex = col, emissiveIntensity = fuseGlow, unlit = true)
         stack.push()
         stack.translate(state.panelPos.x + (i - 1) * 0.28f, 1.62f, state.panelPos.z + 0.26f)
         drawMesh(fuseSlotMesh)
@@ -1238,27 +1272,38 @@ class StationWorldRenderer(
       }
     }
 
-    // 9. Bi-Parting Sliding Armored Security Doors (split in half down center & slide sideways into walls)
+    // 9. Bi-Parting Sliding Armored Security Doors (hydraulic lock pins, damped settle & animated scanner)
     state.doors.forEachIndexed { idx, d ->
       if (!isVisibleFrom(cam, d.x, d.z, 900f, cullByWalls = true)) return@forEachIndexed
       stack.push()
       stack.translate(d.x, 0f, d.z)
       stack.rotateY(d.rotY)
 
+      val p = d.openProgress.coerceIn(0f, 1f)
+      val isSliding = p in 0.01f..0.98f
       val ledHex = when {
         d.unlocked -> 0x2de074
         d.reqKeycard == 1 -> 0x29b6f6
         else -> 0xff3b30
       }
+      val readerGlow = if (isSliding) {
+        1.45f + 1.15f * abs(sin(timeSec * 22f))
+      } else if (d.unlocked) {
+        0.92f + 0.36f * sin(timeSec * 4.2f + idx)
+      } else {
+        0.85f + 0.45f * sin(timeSec * 6.5f + idx)
+      }
       for (zOff in floatArrayOf(-0.33f, 0.33f)) {
-        setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = 1.05f, unlit = true)
+        setMaterial(baseColorHex = ledHex, emissiveHex = ledHex, emissiveIntensity = readerGlow, unlit = true)
         stack.push(); stack.translate(1.58f, 1.48f, zOff); drawMesh(readerLedMesh); stack.pop()
       }
 
-      val p = d.openProgress.coerceIn(0f, 1f)
       val slideEase = p * p * (3f - 2f * p)
-      val slideOffset = slideEase * 1.32f
-      val isSliding = p in 0.01f..0.98f
+      val endSettle = if (p > 0.84f && p < 0.999f) sin((p - 0.84f) * 32f) * (1f - p) * 0.055f else 0f
+      val shudder = if (isSliding) sin(timeSec * 54f + idx) * 0.0045f else 0f
+      val slideOffset = (slideEase + endSettle) * 1.32f + shudder
+      val boltRetract = (p / 0.22f).coerceIn(0f, 1f) * 0.14f
+      val seamGlow = if (isSliding) 1.65f + 1.15f * abs(sin(timeSec * 16f + idx)) else 1.15f
 
       // Left leaf: closed center at -0.705f, splits outward to -X
       setMaterial(
@@ -1270,10 +1315,15 @@ class StationWorldRenderer(
       stack.push()
       stack.translate(-0.705f - slideOffset, 1.47f, 0f)
       drawMesh(doorLeafMesh)
+      // Mechanical hydraulic locking clamps retracting inside leaf edge before/while parting
+      setMaterial(baseColorHex = 0x37474f, metallic = 0.90f, roughness = 0.24f)
+      for (ly in floatArrayOf(-1.12f, 1.12f)) {
+        stack.push(); stack.translate(0.62f - boltRetract, ly, 0f); stack.scale(1.3f, 1.8f, 2.75f); drawMesh(readerLedMesh); stack.pop()
+      }
       setMaterial(
         baseColorHex = ledHex,
         emissiveHex = ledHex,
-        emissiveIntensity = if (isSliding) 2.2f else 1.15f,
+        emissiveIntensity = seamGlow,
         unlit = true,
       )
       stack.push(); stack.translate(0.692f, 0f, 0f); drawMesh(doorSeamStripMesh); stack.pop()
@@ -1289,10 +1339,14 @@ class StationWorldRenderer(
       stack.push()
       stack.translate(0.705f + slideOffset, 1.47f, 0f)
       drawMesh(doorLeafMesh)
+      setMaterial(baseColorHex = 0x37474f, metallic = 0.90f, roughness = 0.24f)
+      for (ly in floatArrayOf(-1.12f, 1.12f)) {
+        stack.push(); stack.translate(-0.62f + boltRetract, ly, 0f); stack.scale(1.3f, 1.8f, 2.75f); drawMesh(readerLedMesh); stack.pop()
+      }
       setMaterial(
         baseColorHex = ledHex,
         emissiveHex = ledHex,
-        emissiveIntensity = if (isSliding) 2.2f else 1.15f,
+        emissiveIntensity = seamGlow,
         unlit = true,
       )
       stack.push(); stack.translate(-0.692f, 0f, 0f); drawMesh(doorSeamStripMesh); stack.pop()
@@ -1301,7 +1355,7 @@ class StationWorldRenderer(
       stack.pop()
     }
 
-    // 10. Interactive Locker Doors (shells batched)
+    // 10. Interactive Locker Doors (damped hinge swing)
     for (lk in state.lockers) {
       if (!isVisibleFrom(cam, lk.x, lk.z, 680f, cullByWalls = true)) continue
       stack.push()
@@ -1310,7 +1364,7 @@ class StationWorldRenderer(
       setMaterial(diffuse = texPack.lockerTex, metallic = 0.72f, roughness = 0.34f)
       stack.push()
       stack.translate(-0.42f, 1.12f, 0.40f)
-      stack.rotateY(-lk.openProgress * 1.5f)
+      stack.rotateY(-lk.openProgress * 1.45f)
       stack.translate(0.42f, 0f, 0f)
       drawMesh(lockerFrontMesh)
       stack.pop()
@@ -1320,21 +1374,22 @@ class StationWorldRenderer(
     // 11. Collectibles (Lore Boxes, Fuses, Clue Notes, Keycards, Supplies — subtle eerie glints)
     for (lore in state.loreItems) {
       if (lore.collected || !isVisibleFrom(cam, lore.x, lore.z, 520f, cullByWalls = true)) continue
-      setMaterial(baseColorHex = 0x168092, emissiveHex = 0x0b5260, emissiveIntensity = 0.45f, metallic = 0.55f, roughness = 0.3f)
+      setMaterial(baseColorHex = 0x168092, emissiveHex = 0x0b5260, emissiveIntensity = 0.45f + 0.16f * sin(timeSec * 3.1f), metallic = 0.55f, roughness = 0.3f)
       stack.push()
-      stack.translate(lore.x, 0.96f + sin(timeSec * 2.2f) * 0.04f, lore.z)
-      stack.rotateY(timeSec * 0.8f)
+      stack.translate(lore.x, 0.96f + sin(timeSec * 2.2f) * 0.045f, lore.z)
+      stack.rotateY(timeSec * 0.85f)
+      stack.rotateX(sin(timeSec * 1.7f) * 0.10f)
       drawMesh(loreBoxMesh)
       stack.pop()
     }
 
     for (fuse in state.fuseItems) {
       if (fuse.collected || !isVisibleFrom(cam, fuse.x, fuse.z, 520f, cullByWalls = true)) continue
-      setMaterial(baseColorHex = 0xc68214, emissiveHex = 0x8c5206, emissiveIntensity = 0.50f, metallic = 0.65f, roughness = 0.25f)
+      setMaterial(baseColorHex = 0xc68214, emissiveHex = 0x8c5206, emissiveIntensity = 0.50f + 0.18f * sin(timeSec * 4.0f), metallic = 0.65f, roughness = 0.25f)
       stack.push()
-      stack.translate(fuse.x, 0.72f + sin(timeSec * 2.6f) * 0.05f, fuse.z)
-      stack.rotateY(timeSec * 1.2f)
-      stack.rotateZ(GlMath.HALF_PI)
+      stack.translate(fuse.x, 0.72f + sin(timeSec * 2.6f) * 0.055f, fuse.z)
+      stack.rotateY(timeSec * 1.25f)
+      stack.rotateZ(GlMath.HALF_PI + sin(timeSec * 2.0f) * 0.10f)
       drawMesh(fuseItemMesh)
       stack.pop()
     }
@@ -1342,9 +1397,9 @@ class StationWorldRenderer(
     setCullFace(false)
     state.clueItems.forEachIndexed { idx, c ->
       if (c.discovered || !isVisibleFrom(cam, c.x, c.z, 480f, cullByWalls = true)) return@forEachIndexed
-      setMaterial(diffuse = clueTextures.getOrNull(idx), emissiveHex = 0x3b321f, emissiveIntensity = 0.35f)
+      setMaterial(diffuse = clueTextures.getOrNull(idx), emissiveHex = 0x3b321f, emissiveIntensity = 0.35f + 0.12f * sin(timeSec * 2.6f + idx))
       stack.push()
-      stack.translate(c.x, 1.35f, c.z)
+      stack.translate(c.x, 1.35f + sin(timeSec * 1.9f + idx) * 0.025f, c.z)
       stack.rotateY(sin(timeSec * 1.1f + idx) * 0.25f)
       drawMesh(clueMesh)
       stack.pop()
@@ -1353,27 +1408,32 @@ class StationWorldRenderer(
     setCullFace(true)
     state.keycards.forEachIndexed { idx, k ->
       if (k.collected || !isVisibleFrom(cam, k.x, k.z, 480f, cullByWalls = true)) return@forEachIndexed
-      setMaterial(diffuse = keycardTextures.getOrNull(idx), emissiveHex = k.colorHex, emissiveIntensity = 0.38f, metallic = 0.45f, roughness = 0.25f)
+      setMaterial(diffuse = keycardTextures.getOrNull(idx), emissiveHex = k.colorHex, emissiveIntensity = 0.42f + 0.20f * sin(timeSec * 4.2f + idx), metallic = 0.45f, roughness = 0.25f)
       stack.push()
-      stack.translate(k.x, k.y + sin(timeSec * 2.8f + idx) * 0.04f, k.z)
-      stack.rotateY(timeSec * 1.4f)
+      stack.translate(k.x, k.y + sin(timeSec * 2.8f + idx) * 0.045f, k.z)
+      stack.rotateY(timeSec * 1.45f)
+      stack.rotateX(sin(timeSec * 2.1f + idx) * 0.14f)
       drawMesh(keycardMesh)
       stack.pop()
     }
 
     for (s in state.supplyItems) {
       if (s.collected || !isVisibleFrom(cam, s.x, s.z, 480f, cullByWalls = true)) continue
-      val (col, emi, mesh) = when (s.type) {
-        SupplyType.BATTERY -> Triple(0x28995a, 0x165e34, supplyBattMesh)
-        SupplyType.MEDKIT -> Triple(0xb22d2d, 0x6e1414, supplyMedMesh)
-        SupplyType.FLARE -> Triple(0xbf4d28, 0x7a240a, supplyBattMesh)
-        SupplyType.TASER -> Triple(0x168da8, 0x0b5268, supplyTaserMesh)
-        SupplyType.PILL -> Triple(0x3b76a8, 0x1e4366, supplyPillMesh)
+      val col: Int
+      val emi: Int
+      val mesh: GpuMesh
+      when (s.type) {
+        SupplyType.BATTERY -> { col = 0x28995a; emi = 0x165e34; mesh = supplyBattMesh }
+        SupplyType.MEDKIT -> { col = 0xb22d2d; emi = 0x6e1414; mesh = supplyMedMesh }
+        SupplyType.FLARE -> { col = 0xbf4d28; emi = 0x7a240a; mesh = supplyBattMesh }
+        SupplyType.TASER -> { col = 0x168da8; emi = 0x0b5268; mesh = supplyTaserMesh }
+        SupplyType.PILL -> { col = 0x3b76a8; emi = 0x1e4366; mesh = supplyPillMesh }
       }
-      setMaterial(baseColorHex = col, emissiveHex = emi, emissiveIntensity = 0.45f, roughness = 0.28f)
+      setMaterial(baseColorHex = col, emissiveHex = emi, emissiveIntensity = 0.45f + 0.15f * sin(timeSec * 3.4f + s.x), roughness = 0.28f)
       stack.push()
-      stack.translate(s.x, 0.62f + sin(timeSec * 2.4f + s.x) * 0.04f, s.z)
-      stack.rotateY(timeSec * 1.1f)
+      stack.translate(s.x, 0.62f + sin(timeSec * 2.4f + s.x) * 0.045f, s.z)
+      stack.rotateY(timeSec * 1.15f)
+      stack.rotateZ(sin(timeSec * 1.8f + s.z) * 0.08f)
       drawMesh(mesh)
       stack.pop()
     }
@@ -1402,9 +1462,9 @@ class StationWorldRenderer(
     // Wet Puddles
     setMaterial(
       baseColorHex = 0x091015,
-      alpha = 0.62f,
-      metallic = if (settings.reflectionsEnabled) 0.85f else 0.45f,
-      roughness = 0.08f,
+      alpha = 0.68f,
+      metallic = if (settings.reflectionsEnabled) 0.90f else 0.45f,
+      roughness = 0.05f,
     )
     for (p in state.puddleZones) {
       if (!isVisibleFrom(cam, p.x, p.z, 680f, cullByWalls = true)) continue
@@ -1533,6 +1593,12 @@ class BunkerGlRenderer(
   @Volatile private var glReady = false
   @Volatile private var glFailed = false
   @Volatile private var pendingReinit = false
+  private var avgRenderMs = 15f
+  private var adaptiveMul = 1.0f
+  private var adaptiveCooldown = 0
+  private var cachedEffectiveSettings: GraphicsSettings = graphicsSettings
+  private var cachedSourceSettings: GraphicsSettings = graphicsSettings
+  private var cachedAdaptiveMul = 1.0f
 
   fun requestGlReinit() {
     pendingReinit = true
@@ -1549,6 +1615,9 @@ class BunkerGlRenderer(
   }
 
   private fun performGlInit() {
+    avgRenderMs = 15f
+    adaptiveMul = 1.0f
+    adaptiveCooldown = 45
     if (hubRenderer != null) {
       hubRenderer.initGlResources(graphicsSettings)
     } else {
@@ -1574,6 +1643,24 @@ class BunkerGlRenderer(
     surfaceH = height.coerceAtLeast(1)
   }
 
+  private fun resolveAdaptiveSettings(): GraphicsSettings {
+    val src = graphicsSettings
+    val canAdapt = src.preset != GraphicsQualityPreset.PERFORMANCE &&
+      src.preset != GraphicsQualityPreset.EXTREME_4K &&
+      src.preset != GraphicsQualityPreset.CUSTOM
+    val mul = if (canAdapt) adaptiveMul else 1.0f
+    if (src != cachedSourceSettings || mul != cachedAdaptiveMul) {
+      cachedSourceSettings = src
+      cachedAdaptiveMul = mul
+      cachedEffectiveSettings = if (mul >= 0.999f) {
+        src
+      } else {
+        src.copy(resolutionScale = (src.resolutionScale * mul).coerceAtLeast(0.54f))
+      }
+    }
+    return cachedEffectiveSettings
+  }
+
   override fun onDrawFrame(gl: GL10?) {
     if (glFailed || !glReady) {
       runCatching {
@@ -1595,13 +1682,15 @@ class BunkerGlRenderer(
       frameExtraLights.clear()
       onUpdateFrame?.invoke(dt, elapsedSec, this)
 
+      val effSettings = resolveAdaptiveSettings()
+      val renderStartNs = System.nanoTime()
       if (hubRenderer != null) {
         hubRenderer.renderFrame(
           screenW = surfaceW,
           screenH = surfaceH,
           timeSec = elapsedSec,
           cam = camera,
-          settings = graphicsSettings,
+          settings = effSettings,
           extraPointLights = frameExtraLights,
           onDrawExtraOpaque = onDrawExtraOpaque,
           onDrawExtraTransparent = onDrawExtraTransparent,
@@ -1612,7 +1701,7 @@ class BunkerGlRenderer(
           screenH = surfaceH,
           timeSec = elapsedSec,
           cam = camera,
-          settings = graphicsSettings,
+          settings = effSettings,
           extraPointLights = frameExtraLights,
           farPlane = farPlane,
           fogDensityOverride = fogDensityOverride,
@@ -1620,6 +1709,21 @@ class BunkerGlRenderer(
           onDrawExtraOpaque = onDrawExtraOpaque,
           onDrawExtraTransparent = onDrawExtraTransparent,
         )
+      }
+      val renderMs = (System.nanoTime() - renderStartNs) / 1_000_000f
+      avgRenderMs = avgRenderMs * 0.90f + renderMs * 0.10f
+      if (adaptiveCooldown > 0) {
+        adaptiveCooldown--
+      } else {
+        if (avgRenderMs > 26.0f && adaptiveMul > 0.78f) {
+          adaptiveMul = if (adaptiveMul > 0.92f) 0.88f else 0.78f
+          adaptiveCooldown = 140
+          avgRenderMs = 19.0f
+        } else if (avgRenderMs < 13.5f && adaptiveMul < 1.0f) {
+          adaptiveMul = if (adaptiveMul < 0.84f) 0.88f else 1.0f
+          adaptiveCooldown = 180
+          avgRenderMs = 15.5f
+        }
       }
 
       // Optional frame pacing cap for PERFORMANCE preset (30 FPS)

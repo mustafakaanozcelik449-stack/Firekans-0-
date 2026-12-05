@@ -75,10 +75,11 @@ class GlTexture(
       GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
 
       if (anisotropyLevel > 1 && supportsAnisotropy()) {
+        val hwMax = maxSupportedAnisotropy()
         GLES30.glTexParameterf(
           GLES30.GL_TEXTURE_2D,
           0x84FE,
-          anisotropyLevel.toFloat().coerceIn(1f, 16f),
+          anisotropyLevel.toFloat().coerceIn(1f, hwMax),
         )
       }
 
@@ -105,6 +106,7 @@ class GlTexture(
 
   companion object {
     @Volatile private var cachedAnisoSupport: Boolean? = null
+    @Volatile private var cachedMaxAniso: Float = 8f
 
     fun supportsAnisotropy(): Boolean {
       cachedAnisoSupport?.let { return it }
@@ -112,8 +114,18 @@ class GlTexture(
         (GLES30.glGetString(GLES30.GL_EXTENSIONS) ?: "")
           .contains("GL_EXT_texture_filter_anisotropic")
       }.getOrDefault(false)
+      if (supported) {
+        val maxArr = FloatArray(1)
+        runCatching { GLES30.glGetFloatv(0x84FF, maxArr, 0) }
+        if (maxArr[0] >= 1f) cachedMaxAniso = maxArr[0].coerceIn(1f, 16f)
+      }
       cachedAnisoSupport = supported
       return supported
+    }
+
+    fun maxSupportedAnisotropy(): Float {
+      supportsAnisotropy()
+      return cachedMaxAniso
     }
 
     fun resolveWorldTexSize(preset: GraphicsQualityPreset, tier: DeviceMemoryTier): Int = when {
@@ -325,7 +337,7 @@ object ProceduralTextures {
       bmp
     }
 
-    val floorNormalBmp = loadAssetBitmap(assetManager, "textures/bunker_floor_n.png", s.coerceAtMost(512)) ?: run {
+    val floorNormalBmp = loadAssetBitmap(assetManager, "textures/bunker_floor_n.png", s.coerceAtMost(1024)) ?: run {
       val floorH = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
       val fhCanvas = Canvas(floorH)
       fhCanvas.drawColor(Color.rgb(156, 156, 156))
@@ -422,7 +434,7 @@ object ProceduralTextures {
       bmp
     }
 
-    val wallNormalBmp = loadAssetBitmap(assetManager, "textures/bunker_wall_n.png", s.coerceAtMost(512)) ?: run {
+    val wallNormalBmp = loadAssetBitmap(assetManager, "textures/bunker_wall_n.png", s.coerceAtMost(1024)) ?: run {
       val wallH = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
       val whCanvas = Canvas(wallH)
       val splitY = s * 0.664f

@@ -148,7 +148,11 @@ class TrailerHeliRenderer(meshes: MeshRegistry) {
   ) {
     val st = renderer.stack
     val halfPi = (PI * 0.5).toFloat()
-    val beaconOn = sin(timeSec * 12f) > 0.1f
+    val strobeCycle = timeSec % 1.15f
+    val beaconOn = strobeCycle < 0.09f || (strobeCycle in 0.18f..0.27f)
+    val inAirFrac = ((heliY - 1.28f) / 1.4f).coerceIn(0f, 1f)
+    val turbineVib = sin(timeSec * 52f) * 0.008f
+    val skidExtend = inAirFrac * 0.09f
 
     // 1. Exterior Helipad Deck + Bunker Connector Apron
     renderer.setMaterial(
@@ -278,10 +282,10 @@ class TrailerHeliRenderer(meshes: MeshRegistry) {
       st.pop()
     }
 
-    // Dorsal Twin-Turbine Engine Pod
+    // Dorsal Twin-Turbine Engine Pod (subtle high-RPM turbine vibration)
     renderer.setMaterial(baseColorHex = 0x222c33, metallic = 0.78f, roughness = 0.28f)
     st.push()
-    st.translate(0f, 0.92f, -0.18f)
+    st.translate(turbineVib * 0.5f, 0.92f + turbineVib, -0.18f)
     renderer.drawMesh(turbinePodMesh)
     st.pop()
 
@@ -366,19 +370,19 @@ class TrailerHeliRenderer(meshes: MeshRegistry) {
     renderer.setMaterial(baseColorHex = 0xff3b30, emissiveHex = 0xff1744, emissiveIntensity = if (!beaconOn) 2.3f else 0.7f, unlit = true)
     st.push(); st.translate(-1.62f, -0.22f, 0.10f); st.scale(0.09f, 0.09f, 0.09f); renderer.drawMesh(sphereMesh); st.pop()
 
-    // Twin Tubular Landing Skids + 4 Angled Struts
+    // Twin Tubular Landing Skids + 4 Angled Struts (smooth shock extension on liftoff)
     renderer.setMaterial(baseColorHex = 0x34404a, metallic = 0.88f, roughness = 0.25f)
     for (sx in floatArrayOf(-0.96f, 0.96f)) {
       st.push()
-      st.translate(sx, -1.16f, 0.15f)
+      st.translate(sx, -1.16f - skidExtend, 0.15f)
       st.scale(0.10f, 0.10f, 3.65f)
       renderer.drawMesh(boxMesh)
       st.pop()
       for (sz in floatArrayOf(-0.85f, 0.95f)) {
         st.push()
-        st.translate(sx * 0.84f, -0.86f, sz)
+        st.translate(sx * 0.84f, -0.86f - skidExtend * 0.5f, sz)
         st.rotateZ(if (sx > 0f) -0.44f else 0.44f)
-        st.scale(0.08f, 0.72f, 0.09f)
+        st.scale(0.08f, 0.72f + skidExtend, 0.09f)
         renderer.drawMesh(boxMesh)
         st.pop()
       }
@@ -393,7 +397,7 @@ class TrailerHeliRenderer(meshes: MeshRegistry) {
     renderer.drawMesh(sphereMesh)
     st.pop()
 
-    // Main Rotor Mast, Hub & 4 Swept Composite Blades
+    // Main Rotor Mast, Hub & 4 Swept Composite Blades (with aerodynamic lift coning & collective pitch flutter)
     renderer.setMaterial(baseColorHex = 0x1c2429, metallic = 0.85f, roughness = 0.26f)
     st.push()
     st.translate(0f, 1.38f, 0.02f)
@@ -401,6 +405,7 @@ class TrailerHeliRenderer(meshes: MeshRegistry) {
     renderer.drawMesh(boxMesh)
     st.pop()
 
+    val bladeCone = 0.04f + inAirFrac * 0.055f + sin(timeSec * 28f) * 0.008f
     st.push()
     st.translate(0f, 1.62f, 0.02f)
     st.rotateY(rotorAngle)
@@ -408,7 +413,8 @@ class TrailerHeliRenderer(meshes: MeshRegistry) {
     for (i in 0 until 4) {
       st.push()
       st.rotateY(i * halfPi)
-      st.rotateX(0.10f)
+      st.rotateZ(bladeCone)
+      st.rotateX(0.10f + sin(rotorAngle + i * halfPi) * 0.025f)
       renderer.drawMesh(bladeMesh)
       st.pop()
     }

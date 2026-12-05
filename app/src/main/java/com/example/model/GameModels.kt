@@ -123,16 +123,16 @@ enum class AudioQualityMode(
 }
 
 data class GraphicsSettings(
-  val preset: GraphicsQualityPreset = GraphicsQualityPreset.MEDIUM,
-  val resolutionScale: Float = 0.90f,
-  val shadowResolution: Int = 1024,
+  val preset: GraphicsQualityPreset = GraphicsQualityPreset.HIGH,
+  val resolutionScale: Float = 1.0f,
+  val shadowResolution: Int = 2048,
   val anisotropy: Int = 4,
   val bloomEnabled: Boolean = true,
   val volumetricBeamEnabled: Boolean = true,
   val reflectionsEnabled: Boolean = true,
-  val sharpenAndChromaticEnabled: Boolean = false,
+  val sharpenAndChromaticEnabled: Boolean = true,
   val filmGrainEnabled: Boolean = true,
-  val exposure: Float = 1.28f,
+  val exposure: Float = 1.30f,
   val maxFps: Int = 60,
   val showFpsCounter: Boolean = true,
 ) {
@@ -178,8 +178,8 @@ data class GraphicsSettings(
             bloomEnabled = true,
             volumetricBeamEnabled = true,
             reflectionsEnabled = true,
-            sharpenAndChromaticEnabled = false,
-            filmGrainEnabled = false,
+            sharpenAndChromaticEnabled = true,
+            filmGrainEnabled = true,
             exposure = 1.28f,
             maxFps = 60,
             showFpsCounter = showFps,

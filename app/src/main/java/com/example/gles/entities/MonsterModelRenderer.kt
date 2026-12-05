@@ -279,16 +279,17 @@ object MonsterModelRenderer {
         rate = rate,
         transitionSec = if (m.grabActive || shocked) 0.14f else 0.24f,
         jointOverlay = { nodeName, rotQ, off, _, _ ->
+          val breath = sin(t * (if (chasing) 6.2f else 2.6f)) * 0.036f
           when {
             nodeName.contains("Spine_02") -> {
               val shockX = if (shocked) sin(t * 42f) * 0.14f else 0f
               val shockZ = if (shocked) cos(t * 36f) * 0.12f else 0f
-              val hunch = if (chasing) 0.18f else 0.08f
+              val hunch = (if (chasing) 0.18f else 0.08f) + breath
               GlbAnimator.rotateJointEuler(rotQ, off, hunch + shockX, turnLean * 0.5f, shockZ + turnLean * 0.35f)
             }
             nodeName.contains("Spine1") -> {
               val shockX = if (shocked) cos(t * 39f) * 0.12f else 0f
-              GlbAnimator.rotateJointEuler(rotQ, off, (if (chasing) 0.14f else 0.06f) + shockX, turnLean * 0.4f, 0f)
+              GlbAnimator.rotateJointEuler(rotQ, off, (if (chasing) 0.14f else 0.06f) + breath * 0.7f + shockX, turnLean * 0.4f, 0f)
             }
             nodeName.contains("Neck") || nodeName.contains("Head_06") -> {
               val headBias = if (chasing) -0.18f else 0.04f
@@ -296,8 +297,13 @@ object MonsterModelRenderer {
               val lookY = sin(t * 0.9f) * 0.12f + twitch * 0.8f
               GlbAnimator.rotateJointEuler(rotQ, off, headBias, lookY, cockZ)
             }
-            shocked && (nodeName.contains("LeftArm") || nodeName.contains("RightArm")) -> {
-              GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 44f) * 0.22f, 0f, cos(t * 40f) * 0.20f)
+            nodeName.contains("LeftArm") || nodeName.contains("RightArm") -> {
+              if (shocked) {
+                GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 44f) * 0.22f, 0f, cos(t * 40f) * 0.20f)
+              } else if (chasing && !m.grabActive) {
+                val side = if (nodeName.contains("Left")) 1f else -1f
+                GlbAnimator.rotateJointEuler(rotQ, off, -0.24f + sin(t * 7.2f + side) * 0.12f, 0f, side * 0.08f)
+              }
             }
           }
         },
@@ -394,23 +400,26 @@ object MonsterModelRenderer {
         rate = rate,
         transitionSec = if (m.grabActive || shocked) 0.13f else 0.22f,
         jointOverlay = { nodeName, rotQ, off, _, _ ->
+          val breath = sin(t * (if (chasing) 6.6f else 2.9f) + 1.2f) * 0.038f
           when (nodeName) {
             "spine_01", "spine_02" -> {
               val shockX = if (shocked) sin(t * 45f) * 0.16f else 0f
               val shockZ = if (shocked) cos(t * 38f) * 0.14f else 0f
-              GlbAnimator.rotateJointEuler(rotQ, off, (if (chasing) 0.16f else 0.08f) + shockX, turnLean * 0.45f, shockZ + turnLean * 0.3f)
+              GlbAnimator.rotateJointEuler(rotQ, off, (if (chasing) 0.16f else 0.08f) + breath + shockX, turnLean * 0.45f, shockZ + turnLean * 0.3f)
             }
             "neck_01", "Head" -> {
               val snapZ = -0.18f + sin(t * 1.6f) * 0.08f + twitch + if (shocked) sin(t * 50f) * 0.28f else 0f
+              val listenYaw = if (!chasing) sin(t * 2.1f) * 0.16f else 0f
               val pitchX = if (chasing) -0.16f else 0.05f
-              GlbAnimator.rotateJointEuler(rotQ, off, pitchX, twitch * 0.9f, snapZ)
+              GlbAnimator.rotateJointEuler(rotQ, off, pitchX, twitch * 0.9f + listenYaw, snapZ)
             }
             "upperarm_l", "upperarm_r" -> {
               val spread = if (nodeName.endsWith("_l")) -0.10f else 0.10f
               if (shocked) {
                 GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 44f) * 0.25f, 0f, spread + cos(t * 41f) * 0.22f)
               } else if (chasing && !m.grabActive) {
-                GlbAnimator.rotateJointEuler(rotQ, off, -0.22f, 0f, spread)
+                val tremor = sin(t * 14f + spread * 10f) * 0.08f
+                GlbAnimator.rotateJointEuler(rotQ, off, -0.22f + tremor, 0f, spread)
               }
             }
           }
@@ -515,14 +524,21 @@ object MonsterModelRenderer {
         rate = rate,
         transitionSec = if (m.grabActive || shocked) 0.12f else 0.20f,
         jointOverlay = { nodeName, rotQ, off, _, _ ->
+          val breath = sin(t * (if (chasing) 7.4f else 3.2f) + 2.4f) * 0.032f
+          val slither = if (moving) sin(t * 7.8f) * (0.04f + 0.07f * (m.animState.smoothedSpeed / 4.2f).coerceIn(0f, 1f)) else 0f
           when {
             nodeName == "Body" -> {
               val grabPitch = if (m.grabActive) -0.26f else 0f
               val shockRoll = if (shocked) sin(t * 48f) * 0.18f else 0f
-              GlbAnimator.rotateJointEuler(rotQ, off, grabPitch, turnLean * 0.5f, shockRoll + turnLean)
+              GlbAnimator.rotateJointEuler(rotQ, off, grabPitch + breath, turnLean * 0.5f + slither, shockRoll + turnLean + slither * 0.45f)
             }
-            shocked && (nodeName.startsWith("Shoulder")) -> {
-              GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 44f) * 0.20f, 0f, cos(t * 40f) * 0.20f)
+            nodeName.startsWith("Shoulder") -> {
+              if (shocked) {
+                GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 44f) * 0.20f, 0f, cos(t * 40f) * 0.20f)
+              } else if (moving) {
+                val side = if (nodeName.contains("L") || nodeName.contains("1")) 1f else -1f
+                GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 7.8f + side) * 0.08f, 0f, 0f)
+              }
             }
           }
         },
@@ -614,17 +630,24 @@ object MonsterModelRenderer {
         rate = rate,
         transitionSec = if (m.grabActive || shocked) 0.14f else 0.24f,
         jointOverlay = { nodeName, rotQ, off, _, _ ->
+          val breath = sin(t * (if (chasing) 5.8f else 2.2f) + 0.6f) * 0.030f
+          val stompHeave = if (moving) kotlin.math.abs(sin(t * (if (chasing) 7.2f else 4.2f))) * 0.055f else 0f
           when {
             nodeName == "Spine_3" || nodeName == "Spine_4" -> {
               val shockZ = if (shocked) sin(t * 42f) * 0.14f else 0f
-              val hunch = if (chasing) 0.10f else 0.03f
+              val hunch = (if (chasing) 0.10f else 0.03f) + breath + stompHeave
               GlbAnimator.rotateJointEuler(rotQ, off, hunch, turnLean * 0.5f, shockZ + turnLean * 0.3f)
             }
             nodeName == "Head" -> {
-              GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 1.7f) * 0.05f, twitch * 0.7f, twitch + if (shocked) sin(t * 46f) * 0.24f else 0f)
+              GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 1.7f) * 0.05f - stompHeave * 0.5f, twitch * 0.7f, twitch + if (shocked) sin(t * 46f) * 0.24f else 0f)
             }
-            shocked && nodeName.startsWith("ClawBig_1") -> {
-              GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 46f) * 0.24f, 0f, cos(t * 40f) * 0.20f)
+            nodeName.startsWith("ClawBig_1") -> {
+              if (shocked) {
+                GlbAnimator.rotateJointEuler(rotQ, off, sin(t * 46f) * 0.24f, 0f, cos(t * 40f) * 0.20f)
+              } else {
+                val sway = sin(t * (if (chasing) 6.5f else 2.4f)) * 0.09f
+                GlbAnimator.rotateJointEuler(rotQ, off, sway, 0f, 0f)
+              }
             }
           }
         },
@@ -804,10 +827,12 @@ object MonsterModelRenderer {
       roughness = 0.24f,
       horrorSkin = 1.9f,
     )
+    val dropStretch = if (dropping) 1.12f else 1f
     st.push()
     st.translate(0f, -0.01f, -0.34f)
     st.rotateX(halfPi)
-    st.scale(1.18f, 1.24f, 1.12f)
+    val sacScale = 1f + 0.055f * sacPulse
+    st.scale(1.18f * sacScale, 1.24f * dropStretch, 1.12f * sacScale)
     renderer.drawMesh(assets.bugAbdomen)
     st.pop()
 
@@ -1111,11 +1136,12 @@ object MonsterModelRenderer {
       drawLimbSegment(renderer, assets.bugLimb, elX, elY, elZ, shX, shY, shZ, 0.038f)
       drawLimbSegment(renderer, assets.bugLimb, handX, handY, handZ, elX, elY, elZ, 0.028f)
 
-      // Sharp mantis scythe blade hooking forward and inward around prey
+      // Sharp mantis scythe blade hooking forward and inward around prey with slash curl
+      val clawCurl = 0.16f * sin(slashPhase + 0.4f)
       st.push()
       st.translate(handX, handY, handZ)
-      st.rotateY(side * 0.18f)
-      st.rotateX(halfPi + 0.14f)
+      st.rotateY(side * (0.18f + clawCurl))
+      st.rotateX(halfPi + 0.14f + clawCurl * 0.65f)
       st.rotateY(-side * halfPi)
       st.scale(0.68f, 0.88f, 0.68f)
       renderer.drawMesh(assets.bugMandible)

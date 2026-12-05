@@ -129,6 +129,7 @@ class TrailerSceneEngine(
     runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
       ?: Typeface.MONOSPACE
 
+  private val wardDoorPos = StationMap.gridToWorld(9f, 3.5f)
   private var glInitialized = false
   private var animClockSec = 0f
   private var lastShotTrigger = -1
@@ -138,6 +139,11 @@ class TrailerSceneEngine(
   private var lastTavanSparks = false
   private var lastTavanDropBoom = false
   private var lastAirlockBurst = false
+  private var lastAirlockSteamT = -1f
+  private var lastWardDoorFx = false
+  private var lastWardSteamT = -1f
+  private var lastMedlabDoorFx = false
+  private var lastBreachDoorFx = false
   private var lastEscapeShot = -1
 
   fun initGl() {
@@ -190,6 +196,11 @@ class TrailerSceneEngine(
     lastTavanSparks = false
     lastTavanDropBoom = false
     lastAirlockBurst = false
+    lastAirlockSteamT = -1f
+    lastWardDoorFx = false
+    lastWardSteamT = -1f
+    lastMedlabDoorFx = false
+    lastBreachDoorFx = false
     lastEscapeShot = -1
     lastHeliWashSmokeT = -1f
     heliRotorAngle = 0f
@@ -218,6 +229,22 @@ class TrailerSceneEngine(
     extraLights.clear()
     if (t < 4.2f) {
       arrivalDiorama?.collectLights(extraLights)
+    }
+    if (t in 5.8f..8.3f) {
+      val unlockBurst = pulseDecay(t, 6.40f, 3.2f)
+      val steadyScan = 0.85f + 0.35f * sin(t * 7.5f)
+      extraLights.add(
+        DynamicPointLight(
+          wardDoorPos.x - 0.35f,
+          1.62f,
+          wardDoorPos.z,
+          0.22f,
+          1.0f,
+          0.58f,
+          steadyScan + unlockBurst * 6.8f,
+          9.5f,
+        )
+      )
     }
     if (t >= 55.0f && t < 64.6f) {
       val ap = worldState.airlockPos
@@ -300,19 +327,91 @@ class TrailerSceneEngine(
   }
 
   private fun updateStoryboard(t: Float, dt: Float): TrailerCaption {
+    if (t < 6.35f) {
+      lastWardDoorFx = false
+      lastWardSteamT = -1f
+    }
+    if (t < 12.15f) lastMedlabDoorFx = false
+    if (t < 35.85f) lastBreachDoorFx = false
+    if (t < 55.05f) {
+      lastAirlockBurst = false
+      lastAirlockSteamT = -1f
+    }
+
     for (i in 0 until worldState.doors.size) {
       val d = worldState.doors[i]
-      val open = d.id in OPEN_DOOR_IDS
-      d.unlocked = open
-      d.isOpen = open
-      d.openProgress = if (open) 1f else 0f
+      when (d.id) {
+        "door_ward" -> {
+          val openProg = if (t < 6.40f) 0f else smooth(((t - 6.40f) / 1.38f).coerceIn(0f, 1f))
+          d.unlocked = true
+          d.isOpen = t >= 6.40f
+          d.openProgress = openProg
+          if (t >= 6.40f && !lastWardDoorFx && dt > 0f) {
+            lastWardDoorFx = true
+            val c = cos(d.rotY)
+            val s = sin(d.rotY)
+            particles.emitShockwaveRing(d.x, 0.24f, d.z, 0x39ff88, 10.5f)
+            particles.emitSparks(d.x + c * 1.52f, 1.48f, d.z - s * 1.52f, 0x39ff88, 16, 1.1f)
+            particles.emitSparks(d.x, 1.45f, d.z, 0x39ff88, 22, 1.25f)
+            particles.emitSparks(d.x, 2.65f, d.z, 0xffb84d, 14, 1.0f)
+          }
+          if (openProg in 0.04f..0.88f && dt > 0f && t - lastWardSteamT > 0.13f) {
+            lastWardSteamT = t
+            val c = cos(d.rotY)
+            val s = sin(d.rotY)
+            for (side in -1..1 step 2) {
+              val off = side * (0.25f + 0.95f * openProg)
+              particles.emitSmoke(d.x + c * off, 0.55f, d.z - s * off, 0xc4e6dc, size = 0.78f, vy = 1.15f)
+              particles.emitSmoke(d.x + c * off, 2.25f, d.z - s * off, 0xc4e6dc, size = 0.60f, vy = -0.35f)
+            }
+          }
+        }
+        "door_medlab_n" -> {
+          val openProg = if (t < 12.18f) 0f else smooth(((t - 12.18f) / 1.30f).coerceIn(0f, 1f))
+          d.unlocked = true
+          d.isOpen = t >= 12.18f
+          d.openProgress = openProg
+          if (t >= 12.18f && !lastMedlabDoorFx && dt > 0f) {
+            lastMedlabDoorFx = true
+            particles.emitShockwaveRing(d.x, 0.24f, d.z, 0x39ff88, 9.0f)
+            particles.emitSparks(d.x, 1.45f, d.z, 0x39ff88, 16, 1.1f)
+          }
+        }
+        "door_server_n" -> {
+          val openProg = if (t < 25.85f) 0f else smooth(((t - 25.85f) / 1.25f).coerceIn(0f, 1f))
+          d.unlocked = true
+          d.isOpen = t >= 25.85f
+          d.openProgress = openProg
+        }
+        "door_gen_n" -> {
+          val openProg = if (t < 35.92f) 0f else smooth(((t - 35.92f) / 1.25f).coerceIn(0f, 1f))
+          d.unlocked = t >= 35.92f
+          d.isOpen = t >= 35.92f
+          d.openProgress = openProg
+          if (t >= 35.92f && !lastBreachDoorFx && dt > 0f) {
+            lastBreachDoorFx = true
+            particles.emitShockwaveRing(d.x, 0.25f, d.z, 0xff5252, 11.0f)
+            particles.emitSparks(d.x, 1.50f, d.z, 0xff5252, 22, 1.3f)
+          }
+        }
+        "door_morg_w" -> {
+          d.unlocked = true
+          d.isOpen = true
+          d.openProgress = 1f
+        }
+        else -> {
+          d.unlocked = false
+          d.isOpen = false
+          d.openProgress = 0f
+        }
+      }
     }
     worldState.serverActive = t >= 36.0f
     worldState.fusesInstalled = if (t >= 36.0f) 3 else if (t >= 12.5f) 1 else 0
     worldState.airlockOpen = t >= 55.1f
     worldState.airlockProgress = when {
       t < 55.1f -> 0f
-      t < 58.0f -> ((t - 55.1f) / 2.9f).coerceIn(0f, 1f)
+      t < 58.0f -> smooth(((t - 55.1f) / 2.9f).coerceIn(0f, 1f))
       else -> 1f
     }
 
@@ -431,34 +530,58 @@ class TrailerSceneEngine(
       }
 
       // =========================================================================
-      // ACT 1b (4.2..8.0s): Crash Wake-Up -> Whip-Snap onto Dr. Selin
+      // ACT 1b (4.2..8.0s): Crash Wake-Up -> Dr. Selin -> First Door Opening FX!
       // =========================================================================
       t < 8.0f -> {
         parkUnused("")
         val u = ((t - 4.2f) / 3.8f).coerceIn(0f, 1f)
         val pStart = StationMap.gridToWorld(3.3f, 3.6f)
-        val pEnd = StationMap.gridToWorld(5.3f, 3.25f)
-        val eye = StationMap.gridToWorld(6.3f, 3.2f)
+        val pMid = StationMap.gridToWorld(5.3f, 3.28f)
+        val pDoorCam = StationMap.gridToWorld(7.35f, 3.45f)
+        val selinEye = StationMap.gridToWorld(6.3f, 3.2f)
+        val doorLook = wardDoorPos
 
         val whipIn = whipCurve(t, 4.2f, 0.34f, fromStart = true)
-        val whipOut = whipCurve(t, 7.72f, 0.28f, fromStart = false)
+        val whipOut = whipCurve(t, 7.76f, 0.24f, fromStart = false)
         val punch = pulseDecay(t, 5.15f, 6.0f) // Flashlight ignition kick
+        val doorUnlockFlash = pulseDecay(t, 6.40f, 4.8f)
         val entryFlash = pulseDecay(t, 4.2f, 5.5f)
 
-        val cx = GlMath.lerp(pStart.x, pEnd.x, easeOutCubic(u))
-        val cz = GlMath.lerp(pStart.z, pEnd.z, easeOutCubic(u)) + sin(u * PI.toFloat()) * 0.25f
-        val cy = GlMath.lerp(0.76f, 1.62f, easeOutCubic((u * 1.45f).coerceIn(0f, 1f)))
-        val roll = -5.5f * (1f - u) + sin(t * 2.5f) * 1.6f + whipIn * -12f + whipOut * 14f
-        val yawWhip = whipIn * -32f + whipOut * 38f
-        val fov = GlMath.lerp(86f, 61f, easeOutCubic(u)) - punch * 8f + whipOut * 16f
+        val selinFrac = smooth(((t - 4.2f) / 2.0f).coerceIn(0f, 1f))
+        val doorPushFrac = smooth(((t - 6.15f) / 1.85f).coerceIn(0f, 1f))
+        val gazeDoorFrac = smooth(((t - 6.22f) / 0.85f).coerceIn(0f, 1f))
 
-        setLookCamera(cx, cy, cz, eye.x, 1.44f, eye.z, fov = fov, rollDeg = roll, whipYawDeg = yawWhip)
+        val cx = if (t < 6.15f) {
+          GlMath.lerp(pStart.x, pMid.x, selinFrac)
+        } else {
+          GlMath.lerp(pMid.x, pDoorCam.x, doorPushFrac)
+        }
+        val cz = if (t < 6.15f) {
+          GlMath.lerp(pStart.z, pMid.z, selinFrac) + sin(selinFrac * PI.toFloat()) * 0.20f
+        } else {
+          GlMath.lerp(pMid.z, pDoorCam.z, doorPushFrac)
+        }
+        val cy = GlMath.lerp(0.76f, 1.60f, easeOutCubic((u * 1.45f).coerceIn(0f, 1f))) +
+          sin(u * PI.toFloat() * 3.0f) * 0.022f
+
+        val lx = GlMath.lerp(selinEye.x, doorLook.x, gazeDoorFrac)
+        val ly = GlMath.lerp(1.44f, 1.52f, gazeDoorFrac)
+        val lz = GlMath.lerp(selinEye.z, doorLook.z, gazeDoorFrac)
+
+        val roll = -5.5f * (1f - u) + sin(t * 2.5f) * 1.5f + whipIn * -12f + whipOut * 14f - doorUnlockFlash * 3.5f
+        val yawWhip = whipIn * -32f + whipOut * 36f
+        val fov = GlMath.lerp(86f, 62f, selinFrac) - punch * 7f - doorUnlockFlash * 4.5f + whipOut * 16f
+
+        setLookCamera(cx, cy, cz, lx, ly, lz, fov = fov, rollDeg = roll, whipYawDeg = yawWhip)
         camera.flashlightOn = t >= 5.15f
-        camera.flashlightIntensity = if (t in 5.15f..5.35f) 7.4f else 5.4f
-        selin?.updateIdle(animClockSec, cx, cz, isTalking = t > 5.3f, talkPulse = 0.85f)
+        camera.flashlightIntensity = if (t in 5.15f..5.35f) 7.4f else 5.6f
+        if (selin != null) {
+          selin.baseYaw = GlMath.lerpAngle(-GlMath.HALF_PI, GlMath.HALF_PI * 0.68f, gazeDoorFrac)
+          selin.updateIdle(animClockSec, lx, lz, isTalking = t > 5.25f, talkPulse = 0.92f)
+        }
 
         TrailerCaption(
-          title = "FREKANS-0 ÇÖKTÜ",
+          title = if (t >= 6.40f) "KARANTİNA BÖLÜMÜ AÇILDI" else "FREKANS-0 ÇÖKTÜ",
           subtitle = "HAYATTA KALANLARI BUL • TAHLİYE KODUNU ÇÖZ",
           accentColor = Color.rgb(57, 255, 136),
           alpha = windowFade(t, 4.55f, 7.82f, 0.20f),
@@ -466,17 +589,17 @@ class TrailerSceneEngine(
           actLabel = "KARANTİNA HOLÜ",
           titleProgress = ((t - 4.55f) / 0.34f).coerceIn(0f, 1f),
           exitProgress = ((t - 7.55f) / 0.28f).coerceIn(0f, 1f),
-          glitchBurst = max(entryFlash * 0.65f, punch * 0.45f),
-          flashAmount = max(entryFlash * 0.85f, punch * 0.42f),
+          glitchBurst = max(entryFlash * 0.65f, max(punch * 0.45f, doorUnlockFlash * 0.42f)),
+          flashAmount = max(entryFlash * 0.85f, max(punch * 0.42f, doorUnlockFlash * 0.52f)),
           flashColor = Color3(0.42f, 1f, 0.68f),
           whipStreak = whipOut - whipIn,
-          pulseEnergy = max(0.32f, max(punch, entryFlash)),
-          chromaBoost = whipOut > 0.1f || punch > 0.2f,
+          pulseEnergy = max(0.32f, max(punch, max(entryFlash, doorUnlockFlash))),
+          chromaBoost = whipOut > 0.1f || punch > 0.2f || doorUnlockFlash > 0.2f,
         )
       }
 
       // =========================================================================
-      // ACT 2a (8.0..12.5s): Whip-Orbit into Quarantine Ward & Heartbeat Kicks
+      // ACT 2a (8.0..12.5s): Pass Through Opened Door -> Orbit Guard & Heartbeat
       // =========================================================================
       t < 12.5f -> {
         parkUnused("")
@@ -484,11 +607,15 @@ class TrailerSceneEngine(
         val target = worldState.fallenGuardPos
         val arcAngle = GlMath.lerp(-0.55f, 0.85f, easeInOutSine(u))
         val radius = GlMath.lerp(4.4f, 2.55f, easeOutCubic(u))
-        val cx = target.x + cos(arcAngle) * radius
-        val cz = target.z + sin(arcAngle) * radius
-        val cy = GlMath.lerp(0.88f, 1.66f, smooth(u))
+        val orbitX = target.x + cos(arcAngle) * radius
+        val orbitZ = target.z + sin(arcAngle) * radius
+        val thresholdCam = StationMap.gridToWorld(9.45f, 3.65f)
+        val enterBlend = smooth((u / 0.34f).coerceIn(0f, 1f))
+        val cx = GlMath.lerp(thresholdCam.x, orbitX, enterBlend)
+        val cz = GlMath.lerp(thresholdCam.z, orbitZ, enterBlend)
+        val cy = GlMath.lerp(1.48f, GlMath.lerp(0.92f, 1.66f, smooth(u)), enterBlend)
 
-        val whipIn = whipCurve(t, 8.0f, 0.28f, fromStart = true)
+        val whipIn = whipCurve(t, 8.0f, 0.26f, fromStart = true)
         val whipOut = whipCurve(t, 12.22f, 0.28f, fromStart = false)
         val hbPulse = max(pulseDecay(t, 9.14f, 8f), max(pulseDecay(t, 10.08f, 8f), pulseDecay(t, 11.02f, 8f)))
 
@@ -496,7 +623,7 @@ class TrailerSceneEngine(
           cx, cy, cz, target.x, 0.56f, target.z,
           fov = 68f - hbPulse * 4.5f + whipOut * 18f,
           rollDeg = GlMath.lerp(4.5f, -3.5f, u) + whipIn * 14f - whipOut * 16f,
-          whipYawDeg = whipIn * 36f - whipOut * 42f,
+          whipYawDeg = whipIn * 34f - whipOut * 42f,
         )
         camera.flashlightOn = true
         kerem?.updateIdle(animClockSec, cx, cz, isTalking = false)
@@ -1127,6 +1254,12 @@ class TrailerSceneEngine(
             particles.emitSmoke(ap.x + dx, 0.7f, ap.z, 0xb8f0dc, size = 0.9f, vy = 1.0f)
           }
         }
+        if (worldState.airlockProgress in 0.05f..0.85f && dt > 0f && t - lastAirlockSteamT > 0.16f) {
+          lastAirlockSteamT = t
+          val spread = 0.3f + worldState.airlockProgress * 2.1f
+          particles.emitSmoke(ap.x - spread, 0.9f, ap.z, 0xc2ece0, size = 0.85f, vy = 1.1f)
+          particles.emitSmoke(ap.x + spread, 0.9f, ap.z, 0xc2ece0, size = 0.85f, vy = 1.1f)
+        }
         val nStart = StationMap.gridToWorld(13.8f, 17.0f)
         val nEnd = StationMap.gridToWorld(10.6f, 17.1f)
         nobetci.x = GlMath.lerp(nStart.x, nEnd.x, u)
@@ -1291,7 +1424,8 @@ class TrailerSceneEngine(
         heliYaw = GlMath.lerp(-0.34f, -0.68f, smooth(flyU))
         heliPitch = -0.22f * smooth(flyU)
         heliRoll = -0.26f * sin(flyU * PI.toFloat() * 0.85f)
-        heliRotorAngle = t * 28f
+        val rotorSpool = GlMath.lerp(24f, 34f, smooth((u / 0.35f).coerceIn(0f, 1f)))
+        heliRotorAngle = 64.6f * 24f + (t - 64.6f) * rotorSpool
         heliSearchYaw = sin(t * 1.9f) * 0.45f
         heliSearchPitch = GlMath.lerp(0.45f, 0.22f, flyU)
 
@@ -1535,7 +1669,7 @@ class TrailerSceneEngine(
     val needsRedraw = !overlayTexAllocated ||
       !previewMode ||
       captionChanged ||
-      abs(t - lastOverlayUploadT) >= 0.048f
+      abs(t - lastOverlayUploadT) >= 0.065f
 
     if (needsRedraw) {
       lastOverlayUploadT = t
@@ -1771,13 +1905,6 @@ class TrailerSceneEngine(
   }
 
   companion object {
-    private val OPEN_DOOR_IDS = hashSetOf(
-      "door_ward",
-      "door_medlab_n",
-      "door_server_n",
-      "door_morg_w",
-      "door_gen_n",
-    )
     private val AIRLOCK_FX_XS = floatArrayOf(-1.8f, 0f, 1.8f)
 
     private const val OVERLAY_VERT = """#version 300 es
@@ -1815,28 +1942,30 @@ void main() {
   // Flip V because GLUtils.texImage2D uploads top Bitmap row (y=0) at v=0, while screen top is v=1.
   vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
 
-  // 1. Glitch band tear & RGB split on overlay HUD + static bars
-  float slice = floor(vUv.y * 32.0);
-  float sliceNoise = hash12(vec2(slice, floor(uTime * 28.0)));
-  float tearGate = step(1.0 - uGlitch * 0.55, sliceNoise);
-  float tearShift = (sliceNoise - 0.5) * 0.075 * uGlitch * tearGate;
-  float chromaShift = 0.009 * uGlitch;
+  // 1. Glitch band tear & RGB split on overlay HUD + static bars (fast single-tap path when calm)
+  vec4 col;
+  if (uGlitch > 0.01) {
+    float slice = floor(vUv.y * 32.0);
+    float sliceNoise = hash12(vec2(slice, floor(uTime * 28.0)));
+    float tearGate = step(1.0 - uGlitch * 0.55, sliceNoise);
+    float tearShift = (sliceNoise - 0.5) * 0.075 * uGlitch * tearGate;
+    float chromaShift = 0.009 * uGlitch;
 
-  vec2 uvR = clamp(vec2(uv.x + tearShift + chromaShift, uv.y), 0.001, 0.999);
-  vec2 uvG = clamp(vec2(uv.x + tearShift, uv.y), 0.001, 0.999);
-  vec2 uvB = clamp(vec2(uv.x + tearShift - chromaShift, uv.y), 0.001, 0.999);
+    vec2 uvR = clamp(vec2(uv.x + tearShift + chromaShift, uv.y), 0.001, 0.999);
+    vec2 uvG = clamp(vec2(uv.x + tearShift, uv.y), 0.001, 0.999);
+    vec2 uvB = clamp(vec2(uv.x + tearShift - chromaShift, uv.y), 0.001, 0.999);
 
-  vec4 texR = texture(uOverlayTex, uvR);
-  vec4 texG = texture(uOverlayTex, uvG);
-  vec4 texB = texture(uOverlayTex, uvB);
-  vec4 col = vec4(texR.r, texG.g, texB.b, max(texG.a, max(texR.a, texB.a) * 0.85));
+    vec4 texR = texture(uOverlayTex, uvR);
+    vec4 texG = texture(uOverlayTex, uvG);
+    vec4 texB = texture(uOverlayTex, uvB);
+    col = vec4(texR.r, texG.g, texB.b, max(texG.a, max(texR.a, texB.a) * 0.85));
 
-  // Scanline tear & digital noise strip overlay during glitch spikes
-  if (uGlitch > 0.02) {
     float scanBar = tearGate * uGlitch * 0.38;
     vec3 tearTint = mix(vec3(0.0, 0.90, 1.0), vec3(1.0, 0.28, 0.28), step(0.5, sliceNoise));
     col.rgb = mix(col.rgb, tearTint, scanBar * 0.65);
     col.a = max(col.a, scanBar * 0.55);
+  } else {
+    col = texture(uOverlayTex, clamp(uv, 0.001, 0.999));
   }
 
   // 2. Whip-pan horizontal speed streaks

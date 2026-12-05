@@ -121,26 +121,33 @@ class ArrivalDiorama(
       podRotZ = -0.14f * u + sin(tSec * 24f) * 0.035f
       cableVisible = false
       beaconIntensity = 5.2f + sin(tSec * 22.0f) * 3.4f
-      cabIntensity = if (Random.nextFloat() < 0.35f) 0.35f else 2.1f
+      val arc = sin(tSec * 47f) * sin(tSec * 19f)
+      cabIntensity = if (arc < -0.25f) 0.28f else 2.15f
       shadowVisible = elapsed < 3.5f
       shadowX = -2.4f + u * 5.0f
       shadowY = podY + 1.45f
       shadowZ = -2.35f
     } else {
       val u = min(1f, (elapsed - 3.9f) / 1.3f)
+      val recoil = kotlin.math.exp(-u * 5.8f) * sin(u * 15f)
       val bounce = kotlin.math.exp(-u * 6.5f) * abs(sin(u * 14f)) * 0.35f
       podY = 0.15f + bounce
-      podRotX = 0.11f
+      podRotX = 0.11f + recoil * 0.07f
       podRotY = 0.06f
-      podRotZ = -0.18f
+      podRotZ = -0.18f - recoil * 0.08f
       cableVisible = false
       beaconIntensity = if (u > 0.6f) 0.4f else 4.5f * (1f - u)
-      cabIntensity = 0.25f
+      cabIntensity = 0.25f + abs(recoil) * 0.8f
       shadowVisible = false
     }
 
+    val ringStep = when {
+      elapsed < 2.0f -> 0.085f
+      elapsed < 3.9f -> 0.085f + ((elapsed - 2.0f) / 1.9f) * 0.34f
+      else -> 0.02f * max(0f, 1f - (elapsed - 3.9f) / 0.8f)
+    }
     for (i in ringHeights.indices) {
-      ringHeights[i] = ((ringHeights[i] + 0.08f) % 28f) - 2f
+      ringHeights[i] = ((ringHeights[i] + ringStep) % 28f) - 2f
     }
   }
 
@@ -235,12 +242,14 @@ class ArrivalDiorama(
     st.pop() // pod
 
     if (shadowVisible) {
+      val eyePulse = 1.9f + 0.65f * sin(12.5f * podY)
       st.push()
       st.translate(shadowX, shadowY, shadowZ)
       st.rotateY(PI.toFloat() * 0.15f)
+      st.rotateZ(sin(shadowX * 1.4f) * 0.12f)
       renderer.setMaterial(baseColorHex = 0x050304, unlit = true)
       renderer.drawMesh(shadowBodyMesh)
-      renderer.setMaterial(baseColorHex = 0xff2222, emissiveHex = 0xff2222, emissiveIntensity = 2.2f, unlit = true)
+      renderer.setMaterial(baseColorHex = 0xff2222, emissiveHex = 0xff2222, emissiveIntensity = eyePulse, unlit = true)
       st.push(); st.translate(-0.11f, 0.62f, 0.25f); renderer.drawMesh(shadowEyeMesh); st.pop()
       st.push(); st.translate(0.11f, 0.62f, 0.25f); renderer.drawMesh(shadowEyeMesh); st.pop()
       st.pop()
@@ -328,6 +337,7 @@ class CinematicManager {
   private var strugglePrompt = ""
   private var onFinish: (() -> Unit)? = null
   private var onNpcTalkLine: ((StationNpc, String) -> Unit)? = null
+  private var onLogTalkLine: ((String, String) -> Unit)? = null
   private var onSoundCue: ((String) -> Unit)? = null
 
   private val escapeHeliPose = TrailerHeliRenderer.HeliFlightPose()
@@ -413,6 +423,7 @@ class CinematicManager {
     speakerName: String,
     roleName: String,
     lines: List<String>,
+    onLineSpoken: ((String, String) -> Unit)? = null,
     onDone: () -> Unit,
   ) {
     type = cinematicType
@@ -430,7 +441,9 @@ class CinematicManager {
     speaker = speakerName
     role = roleName
     subtitle = lines.firstOrNull() ?: ""
+    onLogTalkLine = onLineSpoken
     onFinish = onDone
+    if (subtitle.isNotEmpty()) onLogTalkLine?.invoke(speaker, subtitle)
   }
 
   fun advanceNpcDialogue(): Boolean {
@@ -450,6 +463,7 @@ class CinematicManager {
       if (npcLineIndex < activeLogLines.size) {
         speaker = activeLogLines[npcLineIndex].first
         subtitle = activeLogLines[npcLineIndex].second
+        onLogTalkLine?.invoke(speaker, subtitle)
         return true
       }
       finishNow()
